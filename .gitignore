@@ -26,6 +26,7 @@ pnpm-debug.log*
 
 # Flutter / Dart
 **/.dart_tool/
+/.gradle-cache/
 **/.flutter-plugins
 **/.flutter-plugins-dependencies
 **/.packages

@@ -115,6 +115,10 @@ export class MediaPipeline extends EventEmitter {
         '-preset ultrafast',
         '-tune zerolatency',
         '-threads 2',
+        '-b:v 8M',
+        '-maxrate 10M',
+        '-bufsize 16M',
+        '-pix_fmt yuv420p',
       ])
       .on('start', (cmd: string) => console.log('[FFmpeg VirtualCam + Broadcast] Started:', cmd))
       .on('error', (err: Error) => console.error('[FFmpeg] Error:', err.message));

@@ -27,7 +27,63 @@ class TetherCamApp extends StatelessWidget {
         colorSchemeSeed: Colors.indigo,
         useMaterial3: true,
       ),
-      home: const DiscoveryPage(),
+      home: const TetherCamSplash(),
+    );
+  }
+}
+
+class TetherCamSplash extends StatefulWidget {
+  const TetherCamSplash({super.key});
+
+  @override
+  State<TetherCamSplash> createState() => _TetherCamSplashState();
+}
+
+class _TetherCamSplashState extends State<TetherCamSplash>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  )..forward();
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(milliseconds: 1450), () {
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const DiscoveryPage()),
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0B1426),
+      body: Center(
+        child: FadeTransition(
+          opacity: CurvedAnimation(parent: _controller, curve: Curves.easeOut),
+          child: ScaleTransition(
+            scale: Tween(begin: 0.82, end: 1.0).animate(
+              CurvedAnimation(parent: _controller, curve: Curves.easeOutBack),
+            ),
+            child: Image.asset(
+              'assets/branding/tethercam-logo-bg.png',
+              width: 250,
+              height: 250,
+              fit: BoxFit.contain,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -378,16 +434,14 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF6366F1), Color(0xFFA855F7)],
-              ),
-              borderRadius: BorderRadius.circular(12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.asset(
+              'assets/branding/tethercam-logo-bg.png',
+              width: 40,
+              height: 40,
+              fit: BoxFit.cover,
             ),
-            child: const Icon(Icons.camera_alt, color: Colors.white, size: 20),
           ),
           const SizedBox(width: 12),
           const Text(

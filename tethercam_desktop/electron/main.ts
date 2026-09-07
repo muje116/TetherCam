@@ -39,6 +39,9 @@ function pushDiagnosticLog(message: string) {
 }
 
 function createWindow() {
+  const appIcon = path.join(_dirname, process.env.VITE_DEV_SERVER_URL
+    ? '../public/android-chrome-512x512.png'
+    : '../dist/android-chrome-512x512.png');
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -46,6 +49,7 @@ function createWindow() {
     minHeight: 600,
     title: 'TetherCam',
     backgroundColor: '#0a0a0f',
+    icon: appIcon,
     titleBarStyle: 'hiddenInset',
     frame: process.platform === 'darwin' ? false : true,
     webPreferences: {
@@ -78,8 +82,10 @@ function createWindow() {
 }
 
 function createTray() {
-  // Create a simple tray icon (16x16 transparent for now)
-  const icon = nativeImage.createEmpty();
+  const trayPath = path.join(_dirname, process.env.VITE_DEV_SERVER_URL
+    ? '../public/favicon-32x32.png'
+    : '../dist/favicon-32x32.png');
+  const icon = nativeImage.createFromPath(trayPath);
   tray = new Tray(icon);
   tray.setToolTip('TetherCam');
 

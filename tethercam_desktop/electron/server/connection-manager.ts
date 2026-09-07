@@ -52,7 +52,7 @@ export class ConnectionManager extends EventEmitter {
       streamSettings: {
         resolution: '1080p',
         fps: 30,
-        bitrate: 4000,
+        bitrate: 8000,
         codec: 'H.264',
       },
       battery: 100,

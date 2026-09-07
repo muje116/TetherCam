@@ -8,3 +8,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 )
+
+window.setTimeout(() => {
+  document.getElementById('boot-splash')?.classList.add('is-hidden');
+}, 950);

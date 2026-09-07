@@ -1,11 +1,11 @@
 {
-    "name": "tethercam_mobile",
-    "short_name": "tethercam_mobile",
+    "name": "TetherCam",
+    "short_name": "TetherCam",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0b1426",
+    "theme_color": "#0b1426",
+    "description": "TetherCam — Phone-to-PC Live Camera Streaming.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

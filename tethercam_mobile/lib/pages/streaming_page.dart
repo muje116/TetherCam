@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../services/camera_service.dart';
@@ -38,6 +39,7 @@ class _StreamingPageState extends State<StreamingPage> {
   bool _showQuickSettings = false;
   bool _isMuted = false;
   bool _useFrontCamera = false;
+  bool _isPortrait = false;
   double _zoomSliderValue = 1.0;
   double _exposureOffset = 0.0;
   int? _batteryLevel;
@@ -47,8 +49,8 @@ class _StreamingPageState extends State<StreamingPage> {
   StreamSubscription<String>? _errorSubscription;
   StreamSubscription<Map<String, dynamic>>? _messageSubscription;
   int _selectedResolutionIndex = 2;
-  int _selectedFpsIndex = 1;
-  int _selectedBitrateIndex = 2;
+  int _selectedFpsIndex = 2;
+  int _selectedBitrateIndex = 3;
   String? _latencyMs;
   String? _streamFps;
 
@@ -274,6 +276,7 @@ class _StreamingPageState extends State<StreamingPage> {
     'fps': _fpsOptions[_selectedFpsIndex],
     'bitrate': _bitrateOptions[_selectedBitrateIndex],
     'codec': 'H.264',
+    'orientation': _isPortrait ? 'portrait' : 'landscape',
   };
 
   void _updateStreamConfig() {
@@ -319,6 +322,18 @@ class _StreamingPageState extends State<StreamingPage> {
     if (index < 0 || index >= _bitrateOptions.length) return;
     if (mounted) setState(() => _selectedBitrateIndex = index);
     _updateStreamConfig();
+    if (_isStreaming) await _restartStreaming();
+  }
+
+  Future<void> _selectOrientation(bool portrait) async {
+    if (_isPortrait == portrait) return;
+    if (mounted) setState(() => _isPortrait = portrait);
+    await SystemChrome.setPreferredOrientations(
+      portrait
+          ? const [DeviceOrientation.portraitUp]
+          : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
+    );
+    _signalingClient.updateStreamSettings(_streamSettings());
     if (_isStreaming) await _restartStreaming();
   }
 
@@ -427,6 +442,7 @@ class _StreamingPageState extends State<StreamingPage> {
     _signalingClient.dispose();
     unawaited(_webRTCService.stop());
     unawaited(_localRenderer.dispose());
+    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
     unawaited(WakelockPlus.disable());
     super.dispose();
   }
@@ -782,6 +798,12 @@ class _StreamingPageState extends State<StreamingPage> {
             ) {
               unawaited(_selectBitrate(i));
             }),
+            _buildSettingRow(
+              'Orientation',
+              const ['Landscape', 'Portrait'],
+              _isPortrait ? 1 : 0,
+              (i) => unawaited(_selectOrientation(i == 1)),
+            ),
           ],
         ),
       ),

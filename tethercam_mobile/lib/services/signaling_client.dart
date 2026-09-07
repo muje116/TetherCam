@@ -31,9 +31,9 @@ class SignalingClient {
   int _connectionGeneration = 0;
   bool _activeConnectionEnded = false;
   Map<String, dynamic> _streamSettings = {
-    'resolution': '720p',
+    'resolution': '1080p',
     'fps': 30,
-    'bitrate': 4000,
+    'bitrate': 8000,
     'codec': 'H.264',
   };
 

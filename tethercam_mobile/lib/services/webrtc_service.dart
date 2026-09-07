@@ -12,10 +12,10 @@ class StreamConfig {
   final VideoCodec codec;
 
   const StreamConfig({
-    this.width = 1280,
-    this.height = 720,
+    this.width = 1920,
+    this.height = 1080,
     this.fps = 30,
-    this.bitrate = 4000,
+    this.bitrate = 8000,
     this.codec = VideoCodec.h264,
   });
 
@@ -107,6 +107,30 @@ class WebRTCService {
 
     for (final track in _localStream!.getTracks()) {
       await _peerConnection!.addTrack(track, _localStream!);
+    }
+
+    // Apply the requested quality to the actual WebRTC encoder. The camera
+    // constraints select the source size; RTP parameters cap the transmitted
+    // stream so the desktop/HDMI output gets the configured quality.
+    try {
+      final videoSender = (await _peerConnection!.getSenders())
+          .where((sender) => sender.track?.kind == 'video')
+          .firstOrNull;
+      if (videoSender != null) {
+        final parameters = videoSender.parameters;
+        for (final encoding in parameters.encodings ?? <RTCRtpEncoding>[]) {
+          encoding.maxBitrate = _config.bitrate * 1000;
+          encoding.minBitrate = (_config.bitrate * 700).round();
+          encoding.maxFramerate = _config.fps;
+        }
+        parameters.degradationPreference =
+            RTCDegradationPreference.MAINTAIN_RESOLUTION;
+        await videoSender.setParameters(parameters);
+      }
+    } catch (error) {
+      // Some platform camera codecs do not allow runtime RTP tuning. The
+      // source constraints still remain active in that case.
+      debugPrint('[WebRTC] Could not apply RTP quality parameters: $error');
     }
 
     _peerConnection!.onIceCandidate = (candidate) {
