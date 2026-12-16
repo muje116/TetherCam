@@ -3,7 +3,12 @@ import 'package:flutter/foundation.dart';
 import 'invite_server.dart';
 
 /// Advertises this phone on the LAN so the desktop can discover and invite it.
+///
+/// The service type must match the desktop listener exactly:
+/// `_TetherCam._tcp` (case-sensitive).
 class MobileAdvertiser {
+  static const String serviceType = '_TetherCam._tcp';
+
   BonsoirBroadcast? _broadcast;
   bool _running = false;
 
@@ -17,7 +22,7 @@ class MobileAdvertiser {
     try {
       final service = BonsoirService(
         name: deviceName,
-        type: '_tethercam._tcp',
+        type: serviceType,
         port: InviteServer.invitePort,
         attributes: {
           'role': 'mobile',

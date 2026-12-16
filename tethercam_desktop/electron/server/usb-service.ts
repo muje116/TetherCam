@@ -1,102 +1,152 @@
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface AdbDevice {
   id: string;
   model: string;
   status: string;
+  authorized: boolean;
+}
+
+export interface UsbServiceOptions {
+  adbPath?: string;
+  packageName?: string;
+}
+
+const DEFAULT_PACKAGE = 'com.tethercam.tethercam_mobile';
+
+/** ADB serials are conservative ASCII (no spaces/shell metacharacters). */
+export function isSafeAdbSerial(serial: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,128}$/.test(serial);
+}
+
+function parseAdbDevices(stdout: string): AdbDevice[] {
+  const lines = stdout.split(/\r?\n/);
+  const devices: AdbDevice[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('List of devices')) continue;
+    if (line.startsWith('*')) continue; // daemon startup notices
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const id = parts[0];
+    const status = parts[1];
+    const modelMatch = line.match(/model:(\S+)/);
+    const model = modelMatch ? modelMatch[1] : 'Unknown';
+    devices.push({
+      id,
+      model,
+      status,
+      authorized: status === 'device',
+    });
+  }
+  return devices;
 }
 
 export class UsbService extends EventEmitter {
-  constructor() {
+  private adbPath: string;
+  private packageName: string;
+
+  constructor(options: UsbServiceOptions = {}) {
     super();
+    this.adbPath = options.adbPath ?? process.env.ADB_PATH ?? 'adb';
+    this.packageName = options.packageName ?? DEFAULT_PACKAGE;
+  }
+
+  private async runAdb(args: string[]): Promise<{ stdout: string; stderr: string }> {
+    return execFileAsync(this.adbPath, args, { timeout: 15_000, maxBuffer: 1024 * 1024 });
+  }
+
+  async isAdbAvailable(): Promise<boolean> {
+    try {
+      await this.runAdb(['version']);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async getConnectedDevices(): Promise<AdbDevice[]> {
     try {
-      const { stdout } = await execAsync('adb devices -l');
-      const lines = stdout.trim().split('\n');
-      const devices: AdbDevice[] = [];
-
-      // Skip the first line "List of devices attached"
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-
-        const parts = line.split(/\s+/);
-        const id = parts[0];
-        const status = parts[1];
-        
-        // Extract model name from the long output
-        const modelMatch = line.match(/model:(\S+)/);
-        const model = modelMatch ? modelMatch[1] : 'Unknown';
-
-        devices.push({ id, model, status });
-      }
-
-      return devices;
+      const { stdout } = await this.runAdb(['devices', '-l']);
+      return parseAdbDevices(stdout);
     } catch (err) {
-      console.error('[UsbService] Error listing devices:', err);
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') {
+        // ADB is not installed — not an error condition worth spamming logs about.
+        return [];
+      }
+      this.emit('log', `[UsbService] Error listing devices: ${String(err)}`);
       return [];
     }
   }
 
   async enableForwarding(deviceId: string, localPort: number, remotePort: number): Promise<boolean> {
+    if (!isSafeAdbSerial(deviceId)) return false;
     try {
-      // Forward: PC port -> Phone port
-      await execAsync(`adb -s ${deviceId} forward tcp:${localPort} tcp:${remotePort}`);
-      console.log(`[UsbService] ADB Forward enabled: tcp:${localPort} -> tcp:${remotePort}`);
-      
-      // Reverse: Phone port -> PC port (Required for phone WebSocket client to connect to localhost)
+      await this.runAdb(['-s', deviceId, 'forward', `tcp:${localPort}`, `tcp:${remotePort}`]);
+      // Reverse lets the phone reach the desktop's signaling socket on 127.0.0.1.
       try {
-        await execAsync(`adb -s ${deviceId} reverse tcp:${localPort} tcp:${remotePort}`);
-        console.log(`[UsbService] ADB Reverse enabled: tcp:${localPort} -> tcp:${remotePort}`);
+        await this.runAdb(['-s', deviceId, 'reverse', `tcp:${localPort}`, `tcp:${remotePort}`]);
       } catch (revErr) {
-        console.warn(`[UsbService] Warning setting up ADB reverse (unsupported on very old Android versions):`, revErr);
+        this.emit('log', `[UsbService] Warning setting up ADB reverse: ${String(revErr)}`);
       }
-      
       return true;
     } catch (err) {
-      console.error('[UsbService] Error setting up USB port forwarding:', err);
+      this.emit('log', `[UsbService] Error setting up USB port forwarding: ${String(err)}`);
       return false;
     }
   }
 
   async launchApp(deviceId: string): Promise<boolean> {
+    if (!isSafeAdbSerial(deviceId)) return false;
     try {
-      await execAsync(`adb -s ${deviceId} shell monkey -p com.tethercam.mobile -c android.intent.category.LAUNCHER 1`);
-      console.log(`[UsbService] Launched TetherCam on ${deviceId}`);
+      await this.runAdb([
+        '-s',
+        deviceId,
+        'shell',
+        'monkey',
+        '-p',
+        this.packageName,
+        '-c',
+        'android.intent.category.LAUNCHER',
+        '1',
+      ]);
       return true;
     } catch {
       try {
-        await execAsync(`adb -s ${deviceId} shell am start -n com.tethercam.mobile/.MainActivity`);
-        console.log(`[UsbService] Launched TetherCam on ${deviceId} (alt)`);
+        await this.runAdb([
+          '-s',
+          deviceId,
+          'shell',
+          'am',
+          'start',
+          '-n',
+          `${this.packageName}/.MainActivity`,
+        ]);
         return true;
-      } catch (err2) {
-        console.error(`[UsbService] Failed to launch app on ${deviceId}:`, err2);
+      } catch (err) {
+        this.emit('log', `[UsbService] Failed to launch app on ${deviceId}: ${String(err)}`);
         return false;
       }
     }
   }
 
   async disableForwarding(localPort: number, deviceId?: string): Promise<void> {
+    const base = deviceId && isSafeAdbSerial(deviceId) ? ['-s', deviceId] : [];
     try {
-      const devArg = deviceId ? `-s ${deviceId} ` : '';
-      await execAsync(`adb ${devArg} forward --remove tcp:${localPort}`);
-      console.log(`[UsbService] Removed ADB Forward for tcp:${localPort}`);
-    } catch (err) {
-      console.error('[UsbService] Error removing ADB Forward:', err);
+      await this.runAdb([...base, 'forward', '--remove', `tcp:${localPort}`]);
+    } catch {
+      // nothing to remove
     }
-    
     try {
-      const devArg = deviceId ? `-s ${deviceId} ` : '';
-      await execAsync(`adb ${devArg} reverse --remove tcp:${localPort}`);
-      console.log(`[UsbService] Removed ADB Reverse for tcp:${localPort}`);
-    } catch (err) {
-      console.error('[UsbService] Error removing ADB Reverse:', err);
+      await this.runAdb([...base, 'reverse', '--remove', `tcp:${localPort}`]);
+    } catch {
+      // nothing to remove
     }
   }
 }

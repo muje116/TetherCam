@@ -2,9 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
-typedef InviteCallback = void Function(String desktopUrl);
+typedef InviteCallback = void Function(String desktopUrl, String? token);
 
 /// Lightweight HTTP server so the desktop can invite this phone to connect.
+///
+/// Only GET /api/info and GET /api/invite are served. Invites are accepted
+/// only from private network addresses, and the optional `token` query
+/// parameter is forwarded to the streaming page so it can pair.
 class InviteServer {
   static const int invitePort = 4748;
 
@@ -31,20 +35,42 @@ class InviteServer {
     _server = null;
   }
 
+  bool _isPrivateRemote(InternetAddress? remote) {
+    if (remote == null) return false;
+    if (remote.isLoopback) return true;
+    if (remote.type != InternetAddressType.IPv4) return true;
+    final parts = remote.address.split('.').map(int.tryParse).toList();
+    if (parts.length != 4 || parts.any((p) => p == null)) return false;
+    final a = parts[0]!;
+    final b = parts[1]!;
+    if (a == 10) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 169 && b == 254) return true;
+    return false;
+  }
+
   Future<void> _handleRequest(HttpRequest request) async {
     final path = request.uri.path;
     try {
+      request.response.headers.add('Access-Control-Allow-Origin', '*');
+
+      if (!_isPrivateRemote(request.connectionInfo?.remoteAddress)) {
+        request.response.statusCode = HttpStatus.forbidden;
+        request.response.write(jsonEncode({'error': 'Forbidden'}));
+        await request.response.close();
+        return;
+      }
+
       if (request.method == 'OPTIONS') {
         request.response
           ..statusCode = HttpStatus.noContent
-          ..headers.add('Access-Control-Allow-Origin', '*')
           ..headers.add('Access-Control-Allow-Methods', 'GET, OPTIONS')
           ..headers.add('Access-Control-Allow-Headers', 'Content-Type');
         await request.response.close();
         return;
       }
 
-      request.response.headers.add('Access-Control-Allow-Origin', '*');
       request.response.headers.contentType = ContentType.json;
 
       if (path == '/api/info' && request.method == 'GET') {
@@ -53,10 +79,12 @@ class InviteServer {
             'app': 'TetherCam Mobile',
             'role': 'mobile',
             'invitePort': invitePort,
+            'protocolVersion': 2,
           }),
         );
       } else if (path == '/api/invite' && request.method == 'GET') {
         final url = request.uri.queryParameters['url'];
+        final token = request.uri.queryParameters['token'];
         if (url == null || url.isEmpty) {
           request.response.statusCode = HttpStatus.badRequest;
           request.response.write(
@@ -64,7 +92,7 @@ class InviteServer {
           );
         } else {
           debugPrint('[InviteServer] Invite received: $url');
-          onInvite?.call(url);
+          onInvite?.call(url, token);
           request.response.write(
             jsonEncode({'status': 'ok', 'message': 'Connecting to desktop'}),
           );

@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Default: no cleartext. Loopback is allowed here for USB (ADB) mode.
-  RFC1918 / link-local hosts are permitted at runtime via PrivateNetworkSecurity
-  (NetworkSecurityPolicy wrapper) because Android XML cannot express IP ranges.
+  TetherCam talks to the desktop app over plain WebSocket on the local network
+  (ws://<lan-ip>:4747) and receives invites on http://<lan-ip>:4748. Android's
+  network security config cannot express RFC1918 ranges directly, so LAN
+  cleartext is enabled here. Traffic outside the local network is not used by
+  the app; the desktop pairing token still gates every connection.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

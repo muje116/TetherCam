@@ -6,20 +6,26 @@ import 'dart:io';
 import 'invite_server.dart';
 import 'mobile_advertiser.dart';
 
-typedef DesktopInviteHandler = void Function(String rawEndpoint, String label);
+typedef DesktopInviteHandler = void Function(String rawEndpoint, String? token);
 
 /// Keeps invite HTTP + mDNS advertisement running while the app is open.
 class ConnectionCoordinator {
   final InviteServer _inviteServer = InviteServer();
   final MobileAdvertiser _advertiser = MobileAdvertiser();
   DesktopInviteHandler? onDesktopInvite;
+  Timer? _refreshTimer;
 
   Future<void> start() async {
-    _inviteServer.onInvite = (url) {
-      onDesktopInvite?.call(url, 'Desktop Invite');
+    _inviteServer.onInvite = (url, token) {
+      onDesktopInvite?.call(url, token);
     };
     await _inviteServer.start();
     await _refreshAdvertisement();
+    // Re-announce periodically so desktops joining later still find us.
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      _refreshAdvertisement();
+    });
   }
 
   Future<void> _refreshAdvertisement() async {
@@ -96,6 +102,8 @@ class ConnectionCoordinator {
   }
 
   Future<void> stop() async {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
     await _advertiser.stop();
     await _inviteServer.stop();
   }

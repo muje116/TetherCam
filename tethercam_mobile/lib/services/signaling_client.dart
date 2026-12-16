@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -18,6 +20,8 @@ class SignalingClient {
   final StreamController<String> _errorController =
       StreamController<String>.broadcast();
   String? _deviceId;
+  String? _clientId;
+  String? _pairingToken;
   String _connectionType = 'wifi';
   Timer? _connectTimeoutTimer;
   Timer? _statusReportTimer;
@@ -25,7 +29,7 @@ class SignalingClient {
   String? _lastIp;
   int? _lastPort;
   int _reconnectAttempt = 0;
-  static const int _maxReconnectDelay = 30;
+  static const int _maxReconnectDelay = 15;
   bool _intentionalDisconnect = false;
   bool _disposed = false;
   int _connectionGeneration = 0;
@@ -41,11 +45,14 @@ class SignalingClient {
   Stream<Map<String, dynamic>> get messageStream => _messageController.stream;
   Stream<String> get errorStream => _errorController.stream;
   String? get deviceId => _deviceId;
+  String? get clientId => _clientId;
+  bool get isConnected => _deviceId != null;
 
-  Future<void> connect(String ip, int port) async {
+  Future<void> connect(String ip, int port, {String? pairingToken}) async {
     _disposed = false;
     _lastIp = ip;
     _lastPort = port;
+    _pairingToken = pairingToken;
     _intentionalDisconnect = false;
     _reconnectAttempt = 0;
     _reconnectTimer?.cancel();
@@ -61,6 +68,7 @@ class SignalingClient {
 
   Future<void> _doConnect(String ip, int port) async {
     if (_disposed || _intentionalDisconnect) return;
+    await _ensureClientId();
 
     final generation = ++_connectionGeneration;
     _activeConnectionEnded = false;
@@ -111,6 +119,12 @@ class SignalingClient {
       }
       final message = Map<String, dynamic>.from(decoded);
       _messageController.add(message);
+      if (message['type'] == 'error') {
+        final text = message['message'];
+        if (text is String && text.isNotEmpty) {
+          _errorController.add(text);
+        }
+      }
       if (message['type'] == 'registered') {
         _deviceId = message['deviceId'] as String?;
         _connectTimeoutTimer?.cancel();
@@ -233,6 +247,30 @@ class SignalingClient {
     return temperature;
   }
 
+  Future<void> _ensureClientId() async {
+    if (_clientId != null && _clientId!.isNotEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var id = prefs.getString('tethercam_client_id');
+      if (id == null || id.isEmpty) {
+        final random = Random.secure();
+        final suffix = List.generate(
+          16,
+          (_) => random.nextInt(16).toRadixString(16),
+        ).join();
+        id = 'tc-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}-$suffix';
+        await prefs.setString('tethercam_client_id', id);
+      }
+      _clientId = id;
+    } catch (_) {
+      // SharedPreferences unavailable (e.g. unit tests) — fall back to a
+      // per-process id.
+      final random = Random();
+      _clientId ??=
+          'tc-${DateTime.now().millisecondsSinceEpoch}-${random.nextInt(1 << 32)}';
+    }
+  }
+
   Future<void> _register(WebSocketChannel channel, int generation) async {
     final deviceInfo = DeviceInfoPlugin();
     String name = 'Unknown';
@@ -253,6 +291,7 @@ class SignalingClient {
     debugPrint(
       '[PHASE] REGISTER SEND -> name=$name model=$model platform=$platform',
     );
+    final token = _pairingToken;
     channel.sink.add(
       jsonEncode({
         'type': 'register',
@@ -260,6 +299,11 @@ class SignalingClient {
         'model': model,
         'platform': platform,
         'connectionType': _connectionType,
+        'clientId': _clientId,
+        'appVersion': '2.0.0',
+        'protocolVersion': 2,
+        'capabilities': ['h264', 'opus', 'torch', 'zoom', 'stats', 'reconnect'],
+        if (token != null && token.isNotEmpty) 'token': token,
       }),
     );
   }

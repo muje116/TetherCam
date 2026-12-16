@@ -2,7 +2,6 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron';
 import renderer from 'vite-plugin-electron-renderer';
-import { builtinModules } from 'node:module';
 
 export default defineConfig({
   plugins: [
@@ -12,20 +11,16 @@ export default defineConfig({
         entry: 'electron/main.ts',
         vite: {
           build: {
+            // Bundle the Node-side server code (express, ws, werift, ...) into
+            // the main process output so the packaged app only needs Electron
+            // itself plus the optional ffmpeg-static binary. Native/optional
+            // modules that cannot be bundled stay external.
             rollupOptions: {
               external: [
                 'electron',
-                'cors',
-                'express',
                 'ffmpeg-static',
-                'fluent-ffmpeg',
-                'multicast-dns',
-                'qrcode',
-                'uuid',
-                'werift',
-                'ws',
-                ...builtinModules,
-                ...builtinModules.map(m => `node:${m}`)
+                'utf-8-validate',
+                'bufferutil',
               ],
             },
           },

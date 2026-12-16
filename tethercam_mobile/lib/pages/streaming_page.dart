@@ -10,12 +10,14 @@ import '../services/webrtc_service.dart';
 import '../services/discovery_service.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../services/notification_service.dart';
+import '../services/foreground_service.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 class StreamingPage extends StatefulWidget {
   final DiscoveredDesktop desktop;
-  const StreamingPage({super.key, required this.desktop});
+  final String? pairingToken;
+  const StreamingPage({super.key, required this.desktop, this.pairingToken});
 
   @override
   State<StreamingPage> createState() => _StreamingPageState();
@@ -53,6 +55,8 @@ class _StreamingPageState extends State<StreamingPage> {
   int _selectedBitrateIndex = 3;
   String? _latencyMs;
   String? _streamFps;
+  DateTime? _lastRequestStreamAt;
+  bool _pairingRejected = false;
 
   static const _resolutions = ['480p', '720p', '1080p', '4K'];
   static const _resolutionValues = [
@@ -83,6 +87,13 @@ class _StreamingPageState extends State<StreamingPage> {
     _webRTCService.onLocalStream = (stream) {
       _localRenderer.srcObject = stream;
       if (mounted) setState(() {});
+    };
+    _webRTCService.onStats = (stats) {
+      if (!mounted) return;
+      setState(() {
+        if (stats.fps != null) _streamFps = stats.fps!.toStringAsFixed(1);
+        if (stats.jitterMs != null) _latencyMs = '${stats.jitterMs!.toStringAsFixed(0)} ms';
+      });
     };
     _initialize();
     _initBattery();
@@ -129,18 +140,23 @@ class _StreamingPageState extends State<StreamingPage> {
     if (!permissionsReady || !mounted) return;
 
     _statusSubscription = _signalingClient.statusStream.listen((status) {
-      if (mounted) {
-        setState(() {
-          _status = status;
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        if (status == ConnectionStatus.connected) {
+          _pairingRejected = false;
+          _lastSocketError = null;
+        }
+      });
     });
     _errorSubscription = _signalingClient.errorStream.listen((error) {
-      if (mounted) {
-        setState(() {
-          _lastSocketError = error;
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _lastSocketError = error;
+        if (error.contains('pairing') || error.contains('4003')) {
+          _pairingRejected = true;
+        }
+      });
     });
 
     _messageSubscription = _signalingClient.messageStream.listen((
@@ -239,10 +255,17 @@ class _StreamingPageState extends State<StreamingPage> {
             }
             break;
           case 'request-stream':
-            // Desktop is requesting we start or re-send the stream
+            // Desktop is requesting we start or re-send the stream.
             if (_status != ConnectionStatus.connected || _isStartingStream) {
               break;
             }
+            // Ignore duplicate requests fired while a negotiation is settling.
+            final now = DateTime.now();
+            if (_lastRequestStreamAt != null &&
+                now.difference(_lastRequestStreamAt!).inMilliseconds < 2500) {
+              break;
+            }
+            _lastRequestStreamAt = now;
             if (_isStreaming) {
               await _restartStreaming();
             } else {
@@ -256,7 +279,11 @@ class _StreamingPageState extends State<StreamingPage> {
       }
     });
 
-    await _signalingClient.connect(widget.desktop.ip, widget.desktop.port);
+    await _signalingClient.connect(
+      widget.desktop.ip,
+      widget.desktop.port,
+      pairingToken: widget.pairingToken,
+    );
     if (_autoStartStream) {
       await Future.delayed(const Duration(milliseconds: 800));
       if (mounted && _status == ConnectionStatus.connected && !_isStreaming) {
@@ -279,7 +306,7 @@ class _StreamingPageState extends State<StreamingPage> {
     'orientation': _isPortrait ? 'portrait' : 'landscape',
   };
 
-  void _updateStreamConfig() {
+  Future<void> _updateStreamConfig() async {
     final res = _resSizes[_selectedResolutionIndex];
     final config = StreamConfig(
       width: res.width,
@@ -287,8 +314,8 @@ class _StreamingPageState extends State<StreamingPage> {
       fps: _fpsOptions[_selectedFpsIndex],
       bitrate: _bitrateOptions[_selectedBitrateIndex],
     );
-    _webRTCService.updateConfig(config);
     _signalingClient.updateStreamSettings(_streamSettings());
+    await _webRTCService.updateConfig(config);
   }
 
   void _sendDeviceStatus() {
@@ -302,7 +329,7 @@ class _StreamingPageState extends State<StreamingPage> {
   Future<void> _selectResolution(int index) async {
     if (index < 0 || index >= _resolutions.length) return;
     if (mounted) setState(() => _selectedResolutionIndex = index);
-    _updateStreamConfig();
+    await _updateStreamConfig();
     if (!_isStreaming && _cameraService.isInitialized) {
       await _cameraService.setResolutionPreset(_resolutionValues[index]);
       if (mounted) setState(() {});
@@ -314,15 +341,17 @@ class _StreamingPageState extends State<StreamingPage> {
   Future<void> _selectFps(int index) async {
     if (index < 0 || index >= _fpsOptions.length) return;
     if (mounted) setState(() => _selectedFpsIndex = index);
-    _updateStreamConfig();
-    if (_isStreaming) await _restartStreaming();
+    await _updateStreamConfig();
+    // Framerate is applied to the live encoder without renegotiating.
+    _sendDeviceStatus();
   }
 
   Future<void> _selectBitrate(int index) async {
     if (index < 0 || index >= _bitrateOptions.length) return;
     if (mounted) setState(() => _selectedBitrateIndex = index);
-    _updateStreamConfig();
-    if (_isStreaming) await _restartStreaming();
+    await _updateStreamConfig();
+    // Bitrate is applied to the live encoder without renegotiating.
+    _sendDeviceStatus();
   }
 
   Future<void> _selectOrientation(bool portrait) async {
@@ -334,14 +363,14 @@ class _StreamingPageState extends State<StreamingPage> {
           : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
     );
     _signalingClient.updateStreamSettings(_streamSettings());
-    if (_isStreaming) await _restartStreaming();
+    _sendDeviceStatus();
   }
 
   Future<void> _restartStreaming() async {
     if (!_isStreaming || _isStartingStream) return;
     if (mounted) setState(() => _isStartingStream = true);
     try {
-      _updateStreamConfig();
+      await _updateStreamConfig();
       await _webRTCService
           .startStreaming(useFrontCamera: _useFrontCamera)
           .timeout(const Duration(seconds: 10));
@@ -376,6 +405,7 @@ class _StreamingPageState extends State<StreamingPage> {
     try {
       if (wasStreaming) {
         await _webRTCService.stop();
+        await ForegroundService.stop();
         await NotificationService.cancelStreamingNotification();
         await _cameraService.initialize(
           preset: _resolutionValues[_selectedResolutionIndex],
@@ -396,13 +426,14 @@ class _StreamingPageState extends State<StreamingPage> {
 
         final bool isFront = _cameraService.isFrontCamera;
         _useFrontCamera = isFront;
-        _updateStreamConfig();
+        await _updateStreamConfig();
         await _cameraService.dispose();
         if (mounted) setState(() {});
         await Future.delayed(const Duration(milliseconds: 300));
         await _webRTCService
             .startStreaming(useFrontCamera: isFront)
             .timeout(const Duration(seconds: 10));
+        await ForegroundService.start();
         await NotificationService.showStreamingNotification();
         _sendDeviceStatus();
         if (mounted) setState(() => _isStreaming = true);
@@ -441,6 +472,8 @@ class _StreamingPageState extends State<StreamingPage> {
     unawaited(_cameraService.dispose());
     _signalingClient.dispose();
     unawaited(_webRTCService.stop());
+    unawaited(ForegroundService.stop());
+    unawaited(NotificationService.cancelStreamingNotification());
     unawaited(_localRenderer.dispose());
     unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
     unawaited(WakelockPlus.disable());
@@ -603,7 +636,9 @@ class _StreamingPageState extends State<StreamingPage> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      _lastSocketError!,
+                      _pairingRejected
+                          ? 'Pairing token missing or incorrect. Scan the QR code shown on the desktop again.'
+                          : _lastSocketError!,
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),

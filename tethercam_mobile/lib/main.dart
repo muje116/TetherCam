@@ -130,9 +130,9 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
       });
     }
     _startDiscovery();
-    _connectionCoordinator.onDesktopInvite = (url, label) {
+    _connectionCoordinator.onDesktopInvite = (url, token) {
       if (!mounted) return;
-      _connectToDesktop(url, label);
+      _connectToDesktop(url, 'Desktop Invite', token: token);
     };
     _connectionCoordinator.start();
   }
@@ -300,11 +300,12 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
         raw.startsWith('tethercam://')) {
       return Uri.tryParse(raw);
     }
+    if (raw.contains('://')) return Uri.tryParse('ws://${raw.split('://').skip(1).join('://')}');
     if (raw.contains(':')) return Uri.tryParse('ws://$raw');
     return Uri.tryParse('ws://$raw:4747');
   }
 
-  void _connectToDesktop(String raw, String label) {
+  void _connectToDesktop(String raw, String label, {String? token}) {
     final uri = _parseEndpoint(raw);
     final port = uri?.hasPort == true ? uri!.port : 4747;
     if (uri == null || uri.host.isEmpty || port < 1 || port > 65535) {
@@ -313,11 +314,13 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
       );
       return;
     }
+    final resolvedToken = token ?? uri.queryParameters['token'];
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => StreamingPage(
           desktop: DiscoveredDesktop(name: label, ip: uri.host, port: port),
+          pairingToken: resolvedToken,
         ),
       ),
     );
