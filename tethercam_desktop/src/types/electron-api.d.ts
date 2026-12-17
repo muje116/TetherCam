@@ -37,6 +37,13 @@ declare global {
     protocolVersion: number;
     platform: string;
     appVersion: string;
+    iceServers?: IceServerEntry[];
+  }
+
+  interface IceServerEntry {
+    urls: string[];
+    username?: string;
+    credential?: string;
   }
 
   interface AppInfo {
@@ -53,6 +60,7 @@ declare global {
     manufacturer?: string;
     status?: string;
     authorized?: boolean;
+    state?: 'device' | 'unauthorized' | 'offline' | 'bootloader' | 'recovery' | 'unknown';
   }
 
   interface StreamStats {
@@ -125,6 +133,7 @@ declare global {
   interface ElectronAPI {
     getDevices: () => Promise<DeviceInfo[]>;
     getServerInfo: () => Promise<ServerInfo>;
+    getIceServers: () => Promise<IceServerEntry[]>;
     getAppInfo: () => Promise<AppInfo>;
     getConnectionUrl: () => Promise<string>;
     getAllAddresses: () => Promise<string[]>;
@@ -133,6 +142,7 @@ declare global {
     getUsbDevices: () => Promise<UsbDevice[]>;
     isAdbAvailable: () => Promise<boolean>;
     enableUsbForwarding: (deviceId: string) => Promise<boolean>;
+    disableUsbForwarding: (deviceId: string) => Promise<boolean>;
     launchPhoneApp: (deviceId: string) => Promise<boolean>;
     getDiagnosticLogs: () => Promise<string[]>;
     getLogPath: () => Promise<string | null>;

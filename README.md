@@ -14,8 +14,15 @@ with a self-hosted WebRTC signaling server and a built-in diagnostics panel.
 - Desktop production console: preview/live program buses, transitions, per-source
   stats, snapshots, recording, borderless projector window, and an opt-in
   virtual-camera / RTSP background pipeline (ffmpeg)
-- Remote control from desktop to phone: camera flip, torch, camera/mic mute,
-  resolution / FPS / bitrate changes (hot-applied without renegotiation)
+- Remote control from desktop to phone: camera flip, torch, camera/mic mute
+  (toggle or explicit state), resolution / FPS / bitrate changes (hot-applied
+  without renegotiation)
+- Adaptive bitrate: the desktop reports receiver-measured packet loss back to
+  the phone, which steps its encoder cap down/up without renegotiation
+- ICE configuration: desktop advertises STUN + optional TURN
+  (`TETHERCAM_TURN_URL`, `TETHERCAM_TURN_USERNAME`/`TETHERCAM_TURN_CREDENTIAL`,
+  or ephemeral coturn credentials via `TETHERCAM_TURN_SECRET`) to the renderer,
+  the background pipeline and the phone
 - Stream health stats end-to-end: FPS, bitrate, jitter, packet loss, resolution,
   codec, battery, temperature
 - Robust reconnects: exponential backoff + jitter, ICE restart, pending-offer
@@ -125,18 +132,28 @@ discover phones and invite them; the phone can also connect on its own.
 
 ### 3. USB (ADB)
 
-1. Connect the phone with USB debugging enabled.
-2. Desktop **USB (ADB) → Scan, Forward & Launch** (also runs at startup). Uses
-   `adb forward` + `adb reverse` for ports 4747/4748 and launches the phone app.
+1. Connect the phone with USB debugging enabled and accept the **Allow USB
+   debugging** prompt on the phone (unauthorized devices are shown with a clear
+   hint in the desktop USB card).
+2. Desktop **USB (ADB) → Scan, Forward & Launch** (also runs at startup). It
+   runs `adb start-server`, then `adb reverse tcp:4747 tcp:<desktop signaling
+   port>` so the phone's `127.0.0.1:4747` reaches the desktop — even when the
+   desktop fell back to another port in the 4747–4756 range — and a best-effort
+   `adb forward tcp:14748 tcp:4748` for the phone invite server. It then
+   launches the TetherCam app.
 3. On mobile, tap **USB** or let auto-connect hit `127.0.0.1:4747`.
 
-USB traffic is local to the device bridge and is authenticated by the pairing
-token like any other connection.
+`adb reverse`/`forward` rules are removed when the phone disconnects from the
+console or the desktop app quits. USB traffic is local to the device bridge and
+is authenticated by the pairing token like any other connection.
 
 ### 4. Bluetooth (pairing aid)
 
-Bluetooth does not carry video. Use it to identify the paired PC, then connect
-over Wi-Fi or USB.
+Bluetooth never carries video. The mobile app lists bonded and nearby devices
+via a small native Android bridge (no third-party Bluetooth plugin); tapping a
+paired PC looks up its LAN address from mDNS/desktop discovery and connects
+over Wi-Fi or USB. If the PC is not on the network, the app says so and offers
+the manual/USB paths.
 
 ### 5. Mobile advertising
 

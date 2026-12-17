@@ -57,6 +57,12 @@ export interface IceCandidateEvent {
   candidate: IceCandidatePayload;
 }
 
+export interface IceServerEntry {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
 export interface UsbDevice {
   id: string;
   model?: string;
@@ -131,6 +137,7 @@ const electronAPI = {
   // Device management
   getDevices: (): Promise<DeviceInfo[]> => ipcRenderer.invoke('get-devices'),
   getServerInfo: (): Promise<ServerInfo> => ipcRenderer.invoke('get-server-info'),
+  getIceServers: (): Promise<IceServerEntry[]> => ipcRenderer.invoke('get-ice-servers'),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('get-app-info'),
   getConnectionUrl: (): Promise<string> => ipcRenderer.invoke('get-connection-url'),
   getAllAddresses: (): Promise<string[]> => ipcRenderer.invoke('get-all-addresses'),
@@ -141,6 +148,8 @@ const electronAPI = {
   isAdbAvailable: (): Promise<boolean> => ipcRenderer.invoke('is-adb-available'),
   enableUsbForwarding: (deviceId: string): Promise<boolean> =>
     ipcRenderer.invoke('enable-usb-forwarding', deviceId),
+  disableUsbForwarding: (deviceId: string): Promise<boolean> =>
+    ipcRenderer.invoke('disable-usb-forwarding', deviceId),
   launchPhoneApp: (deviceId: string): Promise<boolean> =>
     ipcRenderer.invoke('launch-phone-app', deviceId),
   getDiagnosticLogs: (): Promise<string[]> => ipcRenderer.invoke('get-diagnostic-logs'),

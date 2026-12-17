@@ -128,13 +128,37 @@ every 15 s with 3-missed-pong termination; stale device sweep; `maxPayload` 256 
   capture alive, wake lock, battery/temperature reporting, camera flip/torch/zoom/
   exposure, four resolutions, 15–60 FPS, 1–16 Mbps.
 
+### Completed in this branch (added after the initial review pass)
+1. **TURN / ICE configuration** — `buildIceServers()` in `protocol.ts` produces
+   STUN + optional TURN from `TETHERCAM_TURN_URL` /
+   `TETHERCAM_TURN_USERNAME` / `TETHERCAM_TURN_CREDENTIAL`. With
+   `TETHERCAM_TURN_SECRET` (coturn `static-auth-secret`) it mints short-lived
+   HMAC credentials per client (`buildTurnCredential`). The list is returned by
+   `/api/connection-info`, the WebSocket `server-info` message, and the
+   `get-ice-servers` IPC; `StreamReceiver.tsx`, `media-pipeline.ts` (werift) and
+   the Flutter `SignalingClient`/`WebRTCService` all consume it. `/api/info`
+   stays STUN-only so TURN credentials are not handed to unpaired callers.
+2. **Adaptive bitrate (sender-side)** — the desktop feeds receiver-measured
+   packet loss back to the phone (`stream-stats` command); the phone steps its
+   encoder cap down at ≥5% loss and recovers after clean intervals via
+   `setParameters` (no renegotiation).
+3. **Bluetooth pairing aid without the abandoned plugin** —
+   `flutter_bluetooth_serial` (Gradle 4.1/jcenter, no AGP 8 namespace) was
+   unbuildable with this project's AGP 8.11.1. Replaced with a ~40-line native
+   bridge (`BluetoothBridge.kt` + EventChannel/MethodChannel) that lists bonded
+   and nearby devices, uses `ACTION_REQUEST_ENABLE` (works on Android 13+ where
+   silent `BluetoothAdapter.enable()` is blocked), and matches a paired PC's
+   name against mDNS/desktop discovery before connecting over Wi-Fi/USB.
+4. **USB (ADB) transport fixes** — `adb start-server` is issued before listing;
+   `adb reverse tcp:4747 tcp:<actual signaling port>` maps the phone's fixed
+   port even when the desktop fell back to 4748–4756; forwarding never collides
+   with the desktop's own signaling port; invite forward uses local loopback
+   14748; unauthorized/offline states are surfaced in the UI; rules are cleaned
+   up on disconnect and quit; everything is injectable and unit-tested
+   (`tests/usb-service.test.ts`).
+
 ### Gaps (roadmap, out of scope for this branch)
-1. **TURN server** for NAT traversal across subnets/VPNs. Media currently uses
-   host candidates first + public STUN fallback; same-LAN is optimal, routed
-   networks need coturn. Acceptance: `/api/connection-info` returns `iceServers`
-   including a configured TURN URL + short-lived credentials; both clients consume
-   it.
-2. **True OS virtual camera** (DirectShow/AVFoundation/v4l2loopback) rather than
+1. **True OS virtual camera** (DirectShow/AVFoundation/v4l2loopback) rather than
    RTSP-only. Acceptance: ffmpeg output wired to a per-platform sink with
    installer steps; the console toggles it like the projector.
 3. **Adaptive bitrate controller** driven by inbound RTCP (REMB/TWCC) rather than
@@ -166,8 +190,10 @@ every 15 s with 3-missed-pong termination; stale device sweep; `maxPayload` 256 
 - **Linux**: AppImage + deb, `maintainer` field, ffmpeg-static binary unpacked
   from asar.
 - **Android**: full permission set (camera, mic, notifications, foreground service
-  camera|microphone, nearby Wi-Fi devices), network security config, foreground
-  service, minify + shrink + ProGuard rules, conditional release signing.
+  camera|microphone, nearby Wi-Fi devices, Bluetooth capped at API 30 + runtime
+  BLUETOOTH_SCAN/CONNECT with `neverForLocation`), network security config,
+  foreground service, minify + shrink + ProGuard rules, conditional release
+  signing, native Bluetooth bridge (no abandoned third-party plugin).
 - **iOS**: camera/mic/photo usage strings, `NSAllowsLocalNetworking`, both Bonjour
   service spellings, background audio mode, local-network usage string.
 
@@ -180,7 +206,7 @@ tethercam_desktop
   npx tsc -b                         ✔
   npx tsc -p tsconfig.electron.json  ✔
   npx eslint .                       ✔ (0 errors)
-  npx vitest run                     ✔ 36/36
+  npx vitest run                     ✔ 54/54
   npx vite build                     ✔ (server bundled: 1.38 MB / 459 KB gz)
 tethercam_mobile
   flutter analyze / flutter test     — not runnable in this sandbox (no SDK);
@@ -197,8 +223,11 @@ Test coverage added:
   guards, Origin rejection, full register → offer → ICE → status → stats →
   command flow, spoofed `deviceId` rejection, reconnect ID stability, pairing
   token enforcement, malformed message handling.
-- Mobile: widget smoke test for the real app + `StreamConfig`/`StreamStats` unit
-  tests.
+- `tests/usb-service.test.ts` — adb serial validation, device-state parsing,
+  `adb start-server` warm-up, port-mapped reverse/forward, failure handling,
+  cleanup. (Injection seam keeps it offline.)
+- Mobile: widget smoke test for the real app, `StreamConfig`/`StreamStats` unit
+  tests, and `SignalingClient.parseIceServers` unit tests.
 
 Repository hygiene: untracked committed build artifacts (`dist-electron/*`,
 Android build report, `.metadata`), removed unused dependencies (`fluent-ffmpeg`,

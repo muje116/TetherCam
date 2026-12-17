@@ -10,6 +10,9 @@ import {
   parseDeviceStatus,
   parseIceCandidate,
   parseRegisterMessage,
+  buildIceServers,
+  buildTurnCredential,
+  isAllowedIceUrl,
   parseSdpOffer,
   parseStreamStats,
   sanitizeStreamSettings,
@@ -211,5 +214,74 @@ describe('rate limiters', () => {
     // Rewind recorded timestamps to simulate the window elapsing.
     (counter as unknown as { hits: number[] }).hits = [];
     expect(counter.hit()).toBe(true);
+  });
+});
+
+describe('ICE server configuration', () => {
+  it('falls back to public STUN when no TURN is configured', () => {
+    const previous = process.env.TETHERCAM_TURN_URL;
+    delete process.env.TETHERCAM_TURN_URL;
+    try {
+      const servers = buildIceServers();
+      expect(servers).toEqual([{ urls: ['stun:stun.l.google.com:19302'] }]);
+    } finally {
+      if (previous !== undefined) process.env.TETHERCAM_TURN_URL = previous;
+    }
+  });
+
+  it('appends a TURN relay with credentials when configured', () => {
+    const servers = buildIceServers({
+      turnUrl: 'turn:turn.example.org:3478,turns:turn.example.org:5349',
+      turnUsername: 'tethercam',
+      turnCredential: 's3cret',
+    });
+    expect(servers).toHaveLength(2);
+    expect(servers[1]).toEqual({
+      urls: ['turn:turn.example.org:3478', 'turns:turn.example.org:5349'],
+      username: 'tethercam',
+      credential: 's3cret',
+    });
+  });
+
+  it('rejects ICE URLs with unsafe schemes or whitespace', () => {
+    expect(isAllowedIceUrl('stun:stun.l.google.com:19302')).toBe(true);
+    expect(isAllowedIceUrl('turns:turn.example.org:5349?transport=tcp')).toBe(true);
+    expect(isAllowedIceUrl('http://evil.example')).toBe(false);
+    expect(isAllowedIceUrl('turn:bad host:3478')).toBe(false);
+    expect(isAllowedIceUrl('')).toBe(false);
+    const servers = buildIceServers({ turnUrl: 'http://evil.example' });
+    expect(servers).toHaveLength(1);
+  });
+});
+
+describe('ephemeral TURN credentials', () => {
+  it('mints RFC coturn-style HMAC credentials with an expiry', () => {
+    const now = 1_700_000_000_000;
+    const result = buildTurnCredential('top-secret', '192.168.1.9', now, 3600);
+    expect(result).not.toBeNull();
+    expect(result!.username).toBe('1700003600:192.168.1.9');
+    // credential = base64(HMAC-SHA1(secret, username))
+    expect(result!.credential).toMatch(/^[A-Za-z0-9+/=]+$/);
+    expect(result!.credential.length).toBeGreaterThan(20);
+    expect(buildTurnCredential('', 'x')).toBeNull();
+  });
+
+  it('prefixes labels safely and clamps the TTL', () => {
+    const now = 1_700_000_000_000;
+    const result = buildTurnCredential('secret', 'bad label!!;drop', now, 5);
+    expect(result).not.toBeNull();
+    expect(result!.username).toBe('1700000060:badlabeldrop');
+  });
+
+  it('uses the ephemeral credentials when a TURN secret is configured', () => {
+    const servers = buildIceServers({
+      turnUrl: 'turn:turn.example.org:3478',
+      turnSecret: 'top-secret',
+      turnLabel: 'phone-1',
+    });
+    expect(servers).toHaveLength(2);
+    expect(servers[1].urls).toEqual(['turn:turn.example.org:3478']);
+    expect(servers[1].username).toMatch(/^\d+:phone-1$/);
+    expect(servers[1].credential).toBeTruthy();
   });
 });

@@ -38,6 +38,8 @@ import {
   parseStreamStats,
   sanitizeToken,
   tokensMatch,
+  buildIceServers,
+  type IceServerEntry,
   RateLimiter,
   SlidingWindowCounter,
 } from './protocol.js';
@@ -58,6 +60,8 @@ export interface SignalingServerOptions {
   logger?: AppLogger;
   /** Disable origin filtering (only for automated tests). */
   allowAnyOrigin?: boolean;
+  /** ICE servers advertised to clients (defaults to buildIceServers()). */
+  iceServers?: IceServerEntry[];
 }
 
 interface PendingOffer {
@@ -90,6 +94,7 @@ export class SignalingServer extends EventEmitter {
   private logger?: AppLogger;
   private getPairingToken: () => string;
   private allowAnyOrigin: boolean;
+  private iceServers: IceServerEntry[];
   private pendingOffers: Map<string, PendingOffer> = new Map();
   private socketStates: Map<WebSocket, SocketState> = new Map();
   private authAttempts: Map<string, AuthAttempt> = new Map();
@@ -106,6 +111,7 @@ export class SignalingServer extends EventEmitter {
     this.logger = options.logger;
     this.getPairingToken = options.getPairingToken ?? (() => '');
     this.allowAnyOrigin = options.allowAnyOrigin ?? false;
+    this.iceServers = options.iceServers ?? buildIceServers();
 
     this.app = express();
     this.app.disable('x-powered-by');
@@ -134,6 +140,34 @@ export class SignalingServer extends EventEmitter {
     if (this.logger) this.logger.warn(message);
     else console.warn(`[SignalingServer] ${message}`);
     this.emit('log', `[SignalingServer] ${message}`);
+  }
+
+  /**
+   * ICE servers to hand to clients; safe to copy for JSON responses.
+   *
+   * When `TETHERCAM_TURN_SECRET` is configured, TURN credentials are minted
+   * per client with an hour-long expiry (the `label` distinguishes clients in
+   * coturn logs). Without a secret, static credentials are returned as-is.
+   */
+  getIceServers(label?: string): IceServerEntry[] {
+    const hasTurn = this.iceServers.some((server) =>
+      server.urls.some((url) => /^turns?:/i.test(url)),
+    );
+    if (hasTurn && process.env.TETHERCAM_TURN_SECRET) {
+      return buildIceServers({
+        turnUrl: this.iceServers
+          .flatMap((server) => server.urls)
+          .filter((url) => /^turns?:/i.test(url))
+          .join(','),
+        turnSecret: process.env.TETHERCAM_TURN_SECRET,
+        turnLabel: label,
+      });
+    }
+    return this.iceServers.map((server) => ({
+      urls: [...server.urls],
+      ...(server.username ? { username: server.username } : {}),
+      ...(server.credential ? { credential: server.credential } : {}),
+    }));
   }
 
   private get activePairingToken(): string {
@@ -165,6 +199,11 @@ export class SignalingServer extends EventEmitter {
         port: this.port,
         pairingRequired: this.pairingRequired,
         capabilities: ['webrtc', 'h264', 'opus', 'torch', 'zoom', 'reconnect', 'stats'],
+        // Public endpoint: STUN only. TURN credentials are handed to clients
+        // over the authenticated/WebSocket channels below.
+        iceServers: this.getIceServers().filter((server) =>
+          server.urls.every((url) => /^stuns?:/i.test(url)),
+        ),
       });
     });
 
@@ -221,6 +260,7 @@ export class SignalingServer extends EventEmitter {
         port: this.port,
         url: `ws://${primaryAddress}:${this.port}`,
         pairingRequired: this.pairingRequired,
+        iceServers: this.getIceServers(),
       });
     });
   }
@@ -334,6 +374,7 @@ export class SignalingServer extends EventEmitter {
         protocolVersion: PROTOCOL_VERSION,
         pairingRequired: this.pairingRequired,
         port: this.port,
+        iceServers: this.getIceServers(clientIp.replace(/[^A-Za-z0-9._-]/g, '') || undefined),
       });
     });
   }

@@ -82,12 +82,49 @@ const MAX_RECONNECT_DELAY_MS = 8000;
 const DISCONNECT_GRACE_MS = 3000;
 const MAX_ICE_BUFFER = 128;
 
+interface IceServerEntry {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+const FALLBACK_ICE_SERVERS: IceServerEntry[] = [{ urls: ['stun:stun.l.google.com:19302'] }];
+
+// ICE servers are resolved once from the main process (STUN + optional TURN
+// configured via TETHERCAM_TURN_URL) and shared across every peer connection.
+let iceServersPromise: Promise<IceServerEntry[]> | null = null;
+let cachedIceServers: IceServerEntry[] | null = null;
+
+function loadIceServers(): Promise<IceServerEntry[]> {
+  if (!iceServersPromise) {
+    iceServersPromise = (async () => {
+      try {
+        const servers = (await window.electronAPI.getIceServers?.()) ?? [];
+        if (Array.isArray(servers) && servers.length > 0) {
+          cachedIceServers = servers;
+          return servers;
+        }
+      } catch {
+        // fall through to STUN-only fallback
+      }
+      cachedIceServers = FALLBACK_ICE_SERVERS;
+      return FALLBACK_ICE_SERVERS;
+    })();
+  }
+  return iceServersPromise;
+}
+
 function getRtcConfiguration(): RTCConfiguration {
   // Direct LAN host candidates are all that's needed for same-network use.
-  // STUN is included as a fallback for routed/hotspot networks, but we do not
-  // depend on it (offline setups still connect via host candidates).
+  // STUN (and optional TURN) is included as a fallback for routed/hotspot
+  // networks, but we do not depend on it (offline setups still connect via
+  // host candidates).
   return {
-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    iceServers: (cachedIceServers ?? FALLBACK_ICE_SERVERS).map((server) => ({
+      urls: server.urls,
+      ...(server.username ? { username: server.username } : {}),
+      ...(server.credential ? { credential: server.credential } : {}),
+    })),
     iceCandidatePoolSize: 2,
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
@@ -186,6 +223,7 @@ function scheduleReconnect(session: StreamSession, immediate = false): void {
 }
 
 function createPeer(session: StreamSession): RTCPeerConnection {
+  void loadIceServers();
   const pc = new RTCPeerConnection(getRtcConfiguration());
   session.pc = pc;
   session.pendingIceCandidates = [];
@@ -395,6 +433,18 @@ function publishInboundStats(
   }
 
   for (const subscriber of session.statsSubscribers) subscriber(stats);
+
+  // Feed the receiver-measured loss back to the phone so its sender-side
+  // adaptive bitrate controller can back off without renegotiating.
+  if (typeof stats.packetLoss === 'number') {
+    void window.electronAPI.sendCommand(session.deviceId, 'stream-stats', {
+      packetLoss: stats.packetLoss,
+      fps: stats.fps,
+      bitrate: stats.bitrate,
+      jitterMs: stats.jitterMs,
+      latencyMs: stats.latencyMs,
+    });
+  }
 }
 
 function getOrCreateSession(deviceId: string): StreamSession {

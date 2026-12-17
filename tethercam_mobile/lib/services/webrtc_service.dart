@@ -117,11 +117,19 @@ class WebRTCService {
     await applyEncodingParameters();
   }
 
-  Map<String, dynamic> get _iceServers => {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-    ],
-  };
+  /// ICE servers supplied by the desktop (STUN + optional TURN), with a
+  /// public STUN fallback when the server did not advertise any.
+  Map<String, dynamic> get _iceConfiguration {
+    final fromServer = _signalingClient.iceServers;
+    if (fromServer.isNotEmpty) {
+      return {'iceServers': fromServer};
+    }
+    return {
+      'iceServers': [
+        {'urls': ['stun:stun.l.google.com:19302']},
+      ],
+    };
+  }
 
   Map<String, dynamic> get _configConstraints => {
     'mandatory': {'OfferToReceiveAudio': false, 'OfferToReceiveVideo': false},
@@ -138,7 +146,7 @@ class WebRTCService {
 
     debugPrint('[PHASE] WEBRTC START');
     _peerConnection = await createPeerConnection(
-      _iceServers,
+      _iceConfiguration,
       _configConstraints,
     );
 
@@ -233,7 +241,7 @@ class WebRTCService {
       }
       if (videoSender == null) return;
       final parameters = videoSender.parameters;
-      final bps = _config.bitrateBps;
+      final bps = ((_config.bitrateBps * _adaptiveBitrateScale) / 100).round();
       // Keep a healthy floor so low-bandwidth links degrade resolution/fps
       // instead of collapsing to a frozen frame.
       final minBps = (bps * 0.4).round();
@@ -257,6 +265,33 @@ class WebRTCService {
     _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       await _reportStats();
     });
+  }
+
+  // --- Lightweight adaptive bitrate -------------------------------------
+  // When the desktop reports heavy packet loss (inbound at the receiver), we
+  // step the encoder cap down; when the link is clean for a while we step it
+  // back up toward the configured target. This is sender-side and needs no
+  // renegotiation, complementing the transport's own REMB/TWCC controller.
+  int _adaptiveBitrateScale = 100;
+  int _cleanTicks = 0;
+
+  void handleRemoteStatsReport(Map<String, dynamic> report) {
+    final loss = report['packetLoss'];
+    if (loss is! num) return;
+    if (loss >= 5) {
+      _cleanTicks = 0;
+      if (_adaptiveBitrateScale > 35) {
+        _adaptiveBitrateScale = (_adaptiveBitrateScale * 0.75).round().clamp(35, 100).toInt();
+        unawaited(applyEncodingParameters());
+      }
+    } else if (loss < 1) {
+      _cleanTicks++;
+      if (_cleanTicks >= 3 && _adaptiveBitrateScale < 100) {
+        _cleanTicks = 0;
+        _adaptiveBitrateScale = (_adaptiveBitrateScale + 10).clamp(35, 100).toInt();
+        unawaited(applyEncodingParameters());
+      }
+    }
   }
 
   Future<void> _reportStats() async {

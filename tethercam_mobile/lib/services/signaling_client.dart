@@ -34,6 +34,7 @@ class SignalingClient {
   bool _disposed = false;
   int _connectionGeneration = 0;
   bool _activeConnectionEnded = false;
+  List<Map<String, dynamic>> _iceServers = const [];
   Map<String, dynamic> _streamSettings = {
     'resolution': '1080p',
     'fps': 30,
@@ -47,6 +48,12 @@ class SignalingClient {
   String? get deviceId => _deviceId;
   String? get clientId => _clientId;
   bool get isConnected => _deviceId != null;
+
+  /// ICE servers advertised by the desktop (`server-info.iceServers`).
+  /// Empty until the server-info message arrives; callers should fall back to
+  /// a public STUN server in that case.
+  List<Map<String, dynamic>> get iceServers =>
+      List<Map<String, dynamic>>.unmodifiable(_iceServers);
 
   Future<void> connect(String ip, int port, {String? pairingToken}) async {
     _disposed = false;
@@ -123,6 +130,12 @@ class SignalingClient {
         final text = message['message'];
         if (text is String && text.isNotEmpty) {
           _errorController.add(text);
+        }
+      }
+      if (message['type'] == 'server-info') {
+        final rawServers = message['iceServers'];
+        if (rawServers is List) {
+          _iceServers = parseIceServers(rawServers);
         }
       }
       if (message['type'] == 'registered') {
@@ -314,6 +327,31 @@ class SignalingClient {
       return 'usb';
     }
     return 'wifi';
+  }
+
+  /// Normalises `server-info.iceServers` into the map shape expected by
+  /// `flutter_webrtc`'s `createPeerConnection` (`urls` is always a list).
+  static List<Map<String, dynamic>> parseIceServers(List<dynamic> rawServers) {
+    final parsed = <Map<String, dynamic>>[];
+    for (final entry in rawServers) {
+      if (entry is! Map) continue;
+      final urls = <String>[];
+      final rawUrls = entry['urls'];
+      if (rawUrls is String && rawUrls.isNotEmpty) {
+        urls.add(rawUrls);
+      } else if (rawUrls is List) {
+        for (final u in rawUrls) {
+          if (u is String && u.isNotEmpty) urls.add(u);
+        }
+      }
+      if (urls.isEmpty) continue;
+      parsed.add({
+        'urls': urls,
+        if (entry['username'] is String) 'username': entry['username'],
+        if (entry['credential'] is String) 'credential': entry['credential'],
+      });
+    }
+    return parsed;
   }
 
   bool send(Map<String, dynamic> message) {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'services/discovery_service.dart';
 import 'services/mobile_network_info.dart';
@@ -108,7 +109,6 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   final ConnectionCoordinator _connectionCoordinator = ConnectionCoordinator();
   final List<DiscoveredDesktop> _desktops = [];
   final List<BluetoothDeviceInfo> _btDevices = [];
-  final List<DiscoveredDesktop> _btDesktops = [];
   final TextEditingController _manualEndpointController =
       TextEditingController();
   bool _isSearching = false;
@@ -120,6 +120,8 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   bool _showBtPanel = false;
   StreamSubscription? _discoverySub;
   Timer? _discoveryStopTimer;
+  StreamSubscription? _btDiscoverySub;
+  Timer? _btDiscoveryStopTimer;
 
   @override
   void initState() {
@@ -214,49 +216,52 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
       return;
     }
 
+    if (!await _btService.isAvailable) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This device does not support Bluetooth.'),
+        ),
+      );
+      return;
+    }
+
     if (!_btEnabled) {
       final enabled = await _btService.requestEnable();
       if (!enabled) return;
-      setState(() => _btEnabled = true);
+      if (mounted) setState(() => _btEnabled = true);
     }
 
+    _btDiscoveryStopTimer?.cancel();
+    await _btDiscoverySub?.cancel();
+    _btDiscoverySub = null;
+
+    if (!mounted) return;
     setState(() {
       _btDevices.clear();
-      _btDesktops.clear();
       _isBtSearching = true;
       _showBtPanel = true;
     });
 
     final bonded = await _btService.getBondedDevices();
     if (mounted) {
-      setState(() => _btDevices.addAll(bonded));
-      for (final d in bonded) {
-        if (d.name.toLowerCase().contains('tethercam') ||
-            d.name.toLowerCase().contains('pc') ||
-            d.name.toLowerCase().contains('desktop') ||
-            d.name.toLowerCase().contains('laptop')) {
-          _btDesktops.add(
-            DiscoveredDesktop(name: d.name, ip: d.address, port: 4747),
-          );
-        }
-      }
-    }
-
-    _btService.discover().listen(
-      (device) {
-        if (mounted && !_btDevices.any((d) => d.address == device.address)) {
-          setState(() => _btDevices.add(device));
-          if (device.name.toLowerCase().contains('tethercam') ||
-              device.name.toLowerCase().contains('pc')) {
-            _btDesktops.add(
-              DiscoveredDesktop(
-                name: device.name,
-                ip: device.address,
-                port: 4747,
-              ),
-            );
+      setState(() {
+        for (final d in bonded) {
+          if (!_btDevices.any((e) => e.address == d.address)) {
+            _btDevices.add(d);
           }
         }
+      });
+    }
+
+    _btDiscoverySub = _btService.discover().listen(
+      (device) {
+        if (!mounted || _btDevices.any((d) => d.address == device.address)) {
+          return;
+        }
+        setState(() {
+          _btDevices.add(device);
+        });
       },
       onDone: () {
         if (mounted) setState(() => _isBtSearching = false);
@@ -266,7 +271,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
       },
     );
 
-    Future.delayed(const Duration(seconds: 12), () {
+    _btDiscoveryStopTimer = Timer(const Duration(seconds: 12), () {
       _btService.stopDiscovery();
       if (mounted) setState(() => _isBtSearching = false);
     });
@@ -275,12 +280,23 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   Future<bool> _ensureBluetoothPermissions() async {
     if (!Platform.isAndroid) return true;
 
-    final statuses = await [
+    final permissions = <Permission>[
       Permission.bluetoothScan,
       Permission.bluetoothConnect,
-      Permission.locationWhenInUse,
-    ].request();
+    ];
+    // Android 12 and below gate Bluetooth discovery behind location; API 31+
+    // uses BLUETOOTH_SCAN (declared with neverForLocation) instead.
+    int? sdkInt;
+    try {
+      sdkInt = (await DeviceInfoPlugin().androidInfo).version.sdkInt;
+    } catch (_) {
+      // Unknown API level: request the modern permissions only.
+    }
+    if (sdkInt != null && sdkInt <= 30) {
+      permissions.add(Permission.locationWhenInUse);
+    }
 
+    final statuses = await permissions.request();
     return statuses.values.every(
       (status) => status.isGranted || status.isLimited,
     );
@@ -290,6 +306,8 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   void dispose() {
     _discoverySub?.cancel();
     _discoveryStopTimer?.cancel();
+    _btDiscoverySub?.cancel();
+    _btDiscoveryStopTimer?.cancel();
     _btService.dispose();
     _connectionCoordinator.stop();
     _manualEndpointController.dispose();
@@ -332,17 +350,37 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   void _connectManual() =>
       _connectToDesktop(_manualEndpointController.text.trim(), 'Manual');
 
-  void _connectBtDevice(BluetoothDeviceInfo device) {
-    final deviceToken = device.name.toLowerCase().split(' ').first;
+  Future<void> _connectBtDevice(BluetoothDeviceInfo device) async {
+    final lower = device.name.toLowerCase();
+    final tokens = lower
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((t) => t.length >= 3 && t != 'pc' && t != 'the')
+        .toList();
+
     DiscoveredDesktop? wifiMatch;
     for (final d in _desktops) {
-      if (d.name.toLowerCase().contains(deviceToken)) {
+      final candidate = d.name.toLowerCase();
+      if (candidate.isEmpty) continue;
+      if (tokens.any((t) => candidate.contains(t))) {
         wifiMatch = d;
         break;
       }
     }
 
+    if (wifiMatch == null) {
+      // Refresh the Wi-Fi list once in case the desktop appeared since.
+      await _refreshBtMatches();
+      for (final d in _desktops) {
+        final candidate = d.name.toLowerCase();
+        if (tokens.any((t) => candidate.contains(t))) {
+          wifiMatch = d;
+          break;
+        }
+      }
+    }
+
     if (wifiMatch != null) {
+      if (!mounted) return;
       _connectToDesktop('${wifiMatch.ip}:${wifiMatch.port}', wifiMatch.name);
       return;
     }
@@ -351,12 +389,33 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '${device.name}: use WiFi scan or manual IP. Desktop can also tap Invite while this app is open.',
+          '${device.name} is paired over Bluetooth, but TetherCam needs the '
+          'desktop\'s Wi-Fi or USB address to stream. Make sure the desktop '
+          'app is open on the same Wi-Fi network, or connect over USB.',
         ),
-        duration: const Duration(seconds: 5),
+        duration: const Duration(seconds: 6),
       ),
     );
-    _startDiscovery();
+  }
+
+  Future<void> _refreshBtMatches() async {
+    try {
+      final found = <DiscoveredDesktop>[];
+      await for (final desktop in _discoveryService
+          .findDesktops(timeout: const Duration(seconds: 3))) {
+        found.add(desktop);
+      }
+      if (!mounted) return;
+      setState(() {
+        for (final d in found) {
+          if (!_desktops.any((e) => e.ip == d.ip)) {
+            _desktops.add(d);
+          }
+        }
+      });
+    } catch (_) {
+      // best-effort match assistance only
+    }
   }
 
   void _connectUsb() => _connectToDesktop('127.0.0.1:4747', 'USB (ADB)');
@@ -690,8 +749,9 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
           else
             ...List.generate(_btDevices.length, (i) {
               final d = _btDevices[i];
-              final tetherCamMatch =
-                  d.name.toLowerCase().contains('tethercam') ||
+              final tetherCamMatch = d.name.toLowerCase().contains('tethercam') ||
+                  d.name.toLowerCase().contains('desktop') ||
+                  d.name.toLowerCase().contains('laptop') ||
                   d.name.toLowerCase().contains('pc');
               return ListTile(
                 dense: true,
@@ -705,8 +765,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                   d.address,
                   style: const TextStyle(fontSize: 11, color: Colors.grey),
                 ),
-                trailing: tetherCamMatch
-                    ? Container(
+                trailing: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 4,
@@ -724,9 +783,8 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                      )
-                    : null,
-                onTap: tetherCamMatch ? () => _connectBtDevice(d) : null,
+                      ),
+                onTap: () => _connectBtDevice(d),
               );
             }),
         ],

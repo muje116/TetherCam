@@ -40,6 +40,8 @@ class _StreamingPageState extends State<StreamingPage> {
   String? _lastSocketError;
   bool _showQuickSettings = false;
   bool _isMuted = false;
+  bool _isCameraEnabled = true;
+  bool _isMicEnabled = true;
   bool _useFrontCamera = false;
   bool _isPortrait = false;
   double _zoomSliderValue = 1.0;
@@ -190,24 +192,30 @@ class _StreamingPageState extends State<StreamingPage> {
             }
             break;
           case 'toggle-camera-state':
+            // Without an explicit `enabled` flag the command toggles, matching
+            // the desktop's toggle button.
             final enabled = payloadMap['enabled'] is bool
                 ? payloadMap['enabled'] as bool
-                : true;
+                : !_isCameraEnabled;
+            _isCameraEnabled = enabled;
             if (_isStreaming) {
               _webRTCService.toggleVideoMute(!enabled);
             } else {
               await _cameraService.toggleCameraState(enabled);
             }
+            if (mounted) setState(() {});
             break;
           case 'toggle-mic-state':
             final enabled = payloadMap['enabled'] is bool
                 ? payloadMap['enabled'] as bool
-                : true;
+                : !_isMicEnabled;
+            _isMicEnabled = enabled;
             if (_isStreaming) {
               _webRTCService.toggleAudioMute(!enabled);
             } else {
               await _cameraService.toggleMicState(enabled);
             }
+            if (mounted) setState(() {});
             break;
           case 'set-resolution':
             final resStr = payloadMap['resolution'] as String?;
@@ -219,7 +227,8 @@ class _StreamingPageState extends State<StreamingPage> {
             }
             break;
           case 'set-fps':
-            final fps = payloadMap['fps'] as int?;
+            final rawFps = payloadMap['fps'];
+            final fps = rawFps is num ? rawFps.round() : null;
             if (fps != null) {
               final idx = _fpsOptions.indexOf(fps);
               if (idx >= 0) {
@@ -228,7 +237,8 @@ class _StreamingPageState extends State<StreamingPage> {
             }
             break;
           case 'set-bitrate':
-            final bitrate = payloadMap['bitrate'] as int?;
+            final rawBitrate = payloadMap['bitrate'];
+            final bitrate = rawBitrate is num ? rawBitrate.round() : null;
             if (bitrate != null && _bitrateOptions.contains(bitrate)) {
               await _selectBitrate(_bitrateOptions.indexOf(bitrate));
             }
@@ -247,6 +257,7 @@ class _StreamingPageState extends State<StreamingPage> {
             }
             break;
           case 'stream-stats':
+            _webRTCService.handleRemoteStatsReport(payloadMap);
             if (mounted) {
               setState(() {
                 _latencyMs = '${payloadMap['latencyMs'] ?? '--'} ms';

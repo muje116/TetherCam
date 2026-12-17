@@ -1,7 +1,10 @@
 /**
  * Shared signaling protocol constants, validation and security helpers.
- * Kept dependency-free so it can be unit-tested without Electron.
+ * Kept dependency-free (Node built-ins only) so it can be unit-tested without
+ * Electron.
  */
+
+import { createHmac } from 'node:crypto';
 
 export const APP_NAME = 'TetherCam';
 export const APP_VERSION = '2.0.0';
@@ -363,4 +366,108 @@ export class SlidingWindowCounter {
     this.hits.push(now);
     return true;
   }
+}
+
+// ---------------------------------------------------------------------------
+// ICE / TURN configuration
+// ---------------------------------------------------------------------------
+
+export interface IceServerEntry {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+/** TTL for ephemeral TURN credentials derived from `TETHERCAM_TURN_SECRET`. */
+export const TURN_CREDENTIAL_TTL_SEC = 3600;
+
+/**
+ * Derives short-lived TURN REST-API credentials (RFC draft `coturn`
+ * `use-auth-secret`): `username = "<expiry>:<label>"`, and
+ * `credential = base64(HMAC-SHA1(secret, username))`. This matches coturn's
+ * `static-auth-secret` mode so the shared secret never leaves the desktop.
+ */
+export function buildTurnCredential(
+  secret: string,
+  label = 'tethercam',
+  nowMs: number = Date.now(),
+  ttlSec: number = TURN_CREDENTIAL_TTL_SEC,
+): { username: string; credential: string } | null {
+  if (typeof secret !== 'string' || secret.length === 0) return null;
+  const safeLabel = (label || 'tethercam').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 48) || 'tethercam';
+  const expiry = Math.floor(nowMs / 1000) + Math.max(60, Math.floor(ttlSec));
+  const username = `${expiry}:${safeLabel}`;
+  const credential = createHmac('sha1', secret).update(username).digest('base64');
+  return { username, credential };
+}
+
+/**
+ * Builds the ICE server list shared by the renderer, the media pipeline and
+ * the mobile client.
+ *
+ * - Public STUN is always included as a fallback for routed/hotspot networks
+ *   (host candidates still short-circuit it on a LAN).
+ * - A TURN relay is appended when `TETHERCAM_TURN_URL` (and optionally
+ *   `TETHERCAM_TURN_USERNAME` / `TETHERCAM_TURN_CREDENTIAL`) is set, or when
+ *   the caller passes explicit overrides. A TURN server lets phones on a
+ *   different subnet/VPN still connect.
+ */
+export function buildIceServers(options: {
+  turnUrl?: string;
+  turnUsername?: string;
+  turnCredential?: string;
+  /** coturn `static-auth-secret`; when set, short-lived credentials are minted. */
+  turnSecret?: string;
+  /** Identity baked into the ephemeral TURN username (e.g. a device id). */
+  turnLabel?: string;
+  stunUrls?: string[];
+} = {}): IceServerEntry[] {
+  const stunUrls =
+    options.stunUrls && options.stunUrls.length > 0
+      ? options.stunUrls
+      : ['stun:stun.l.google.com:19302'];
+  const servers: IceServerEntry[] = [];
+
+  const stun = stunUrls.filter((u) => typeof u === 'string' && isAllowedIceUrl(u));
+  if (stun.length > 0) servers.push({ urls: stun });
+
+  const turnUrl = options.turnUrl ?? process.env.TETHERCAM_TURN_URL ?? '';
+  if (typeof turnUrl === 'string' && turnUrl.trim()) {
+    const urls = turnUrl
+      .split(',')
+      .map((u) => u.trim())
+      .filter((u) => u.length > 0 && isAllowedIceUrl(u));
+    if (urls.length > 0) {
+      const entry: IceServerEntry = { urls };
+      const secret = options.turnSecret ?? process.env.TETHERCAM_TURN_SECRET ?? '';
+      const ephemeral = secret
+        ? buildTurnCredential(secret, options.turnLabel)
+        : null;
+      if (ephemeral) {
+        entry.username = ephemeral.username;
+        entry.credential = ephemeral.credential;
+      } else {
+        const username =
+          options.turnUsername ?? process.env.TETHERCAM_TURN_USERNAME ?? '';
+        const credential =
+          options.turnCredential ?? process.env.TETHERCAM_TURN_CREDENTIAL ?? '';
+        if (username) entry.username = username.slice(0, 128);
+        if (credential) entry.credential = credential.slice(0, 256);
+      }
+      servers.push(entry);
+    }
+  }
+
+  return servers;
+}
+
+/** Only `stun:` / `turn:` / `turns:` URLs with no whitespace or control chars. */
+export function isAllowedIceUrl(url: string): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (/\s/.test(trimmed)) return false;
+  return /^(stun|stuns|turn|turns):[A-Za-z0-9._\-[\]:]+(:\d{1,5})?(\?[A-Za-z0-9._=&-]*)?$/i.test(
+    trimmed,
+  );
 }

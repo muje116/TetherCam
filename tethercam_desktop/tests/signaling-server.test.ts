@@ -136,6 +136,10 @@ describe('SignalingServer', () => {
 
     const connectionInfo = await fetch(`${srv.baseUrl}/api/connection-info`).then((r) => r.json());
     expect(connectionInfo.port).toBe(srv.port);
+    // ICE config is shared with clients (STUN at minimum).
+    expect(Array.isArray(connectionInfo.iceServers)).toBe(true);
+    expect(connectionInfo.iceServers.length).toBeGreaterThan(0);
+    expect(connectionInfo.iceServers[0].urls[0]).toMatch(/^stun:/);
     expect(Array.isArray(connectionInfo.addresses)).toBe(true);
     // The URL must point at one of the machine's advertised addresses on the
     // active signaling port (which address wins is environment-dependent).
@@ -192,6 +196,7 @@ describe('SignalingServer', () => {
     const hello = await client.waitFor((m) => m.type === 'server-info');
     expect(hello.protocolVersion).toBe(2);
     expect(hello.pairingRequired).toBe(false);
+    expect(Array.isArray(hello.iceServers)).toBe(true);
 
     client.send({
       type: 'register',

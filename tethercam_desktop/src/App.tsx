@@ -632,7 +632,7 @@ const MainView: React.FC = () => {
   const [discoveredPhones, setDiscoveredPhones] = useState<PendingPhone[]>([]);
   const [phoneIpInput, setPhoneIpInput] = useState('');
   const [inviteStatus, setInviteStatus] = useState<string>('');
-  const [usbDevices, setUsbDevices] = useState<{ id: string; model?: string; status?: string }[]>([]);
+  const [usbDevices, setUsbDevices] = useState<{ id: string; model?: string; status?: string; state?: string }[]>([]);
   const [connectedDevices, setConnectedDevices] = useState<DeviceInfo[]>([]);
   const [serverInfo, setServerInfo] = useState<{ port: number; addresses: string[] } | null>(null);
   const [allAddresses, setAllAddresses] = useState<string[]>([]);
@@ -741,6 +741,20 @@ const MainView: React.FC = () => {
     return ok;
   }, []);
 
+  const disconnectDevice = useCallback(async (deviceId: string) => {
+    const device = connectedDevices.find((item) => item.id === deviceId);
+    await window.electronAPI.disconnectDevice(deviceId);
+    // A USB-connected phone had adb reverse/forward rules set up; tear them
+    // down so the next session or another tool does not inherit them.
+    if (device?.connectionType === 'usb') {
+      for (const dev of usbDevices) {
+        if (dev.status === 'device') {
+          await window.electronAPI.disableUsbForwarding(dev.id).catch(() => false);
+        }
+      }
+    }
+  }, [connectedDevices, usbDevices]);
+
   const scanUsbAndForward = useCallback(async () => {
     const devices = await window.electronAPI.getUsbDevices();
     setUsbDevices(devices);
@@ -748,16 +762,24 @@ const MainView: React.FC = () => {
       setUsbStatus('No USB phone detected');
       return;
     }
+    const unauthorized = devices.filter((dev) => dev.state === 'unauthorized' || dev.status === 'unauthorized');
+    const ready = devices.filter((dev) => dev.status === 'device');
+    if (ready.length === 0) {
+      setUsbStatus(
+        unauthorized.length > 0
+          ? 'Phone is connected but USB debugging is unauthorized — accept the prompt on the phone'
+          : `USB device found but not ready (${devices[0]?.state ?? devices[0]?.status ?? 'unknown'})`,
+      );
+      return;
+    }
     let forwarded = 0;
-    for (const dev of devices) {
-      if (dev.status && dev.status !== 'device') continue;
+    for (const dev of ready) {
       if (await window.electronAPI.enableUsbForwarding(dev.id)) {
         forwarded += 1;
       }
     }
-    setUsbStatus(`USB forwarded: ${forwarded}/${devices.length} — launching app...`);
-    for (const dev of devices) {
-      if (dev.status && dev.status !== 'device') continue;
+    setUsbStatus(`USB forwarded: ${forwarded}/${ready.length} — launching app...`);
+    for (const dev of ready) {
       await launchAppOnPhone(dev.id);
     }
   }, [launchAppOnPhone]);
@@ -959,10 +981,7 @@ const MainView: React.FC = () => {
     setControlStatus(ok ? `${command} sent` : 'Device is no longer connected');
   }, []);
 
-  const disconnectDevice = useCallback(async (deviceId: string) => {
-    await window.electronAPI.disconnectDevice(deviceId);
-    setControlStatus('Device disconnected');
-  }, []);
+
 
   const requestFullscreen = useCallback((elementId: string) => {
     const element = document.getElementById(elementId);

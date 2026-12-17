@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { H264RtpPayload } from 'werift';
-import type { MediaPipelineCandidate } from './protocol.js';
+import { buildIceServers, type MediaPipelineCandidate } from './protocol.js';
 import type { AppLogger } from './logger.js';
 
 /**
@@ -49,6 +49,8 @@ export interface MediaPipelineOptions {
   ffmpegPath?: string;
   rtspPort?: number;
   enableVirtualCamera?: boolean;
+  /** Overrides for ICE servers (defaults to buildIceServers()). */
+  iceServers?: { urls: string[]; username?: string; credential?: string }[];
 }
 
 const H264_CODEC = new RTCRtpCodecParameters({
@@ -82,6 +84,7 @@ function resolveFfmpegPath(override?: string): string | null {
 }
 
 export class MediaPipeline extends EventEmitter {
+  private iceServers: { urls: string[]; username?: string; credential?: string }[];
   private pc: RTCPeerConnection | null = null;
 
   private ffmpegVideo: ReturnType<typeof spawn> | null = null;
@@ -107,6 +110,7 @@ export class MediaPipeline extends EventEmitter {
 
   constructor(options: MediaPipelineOptions = {}) {
     super();
+    this.iceServers = options.iceServers ?? buildIceServers();
     this.logger = options.logger;
     this.ffmpegPathOverride = options.ffmpegPath;
     this.rtspPort = options.rtspPort ?? 8554;
@@ -156,8 +160,16 @@ export class MediaPipeline extends EventEmitter {
     this.error = null;
     this.setStatus('negotiating');
 
+    // werift takes one URL per entry, so flatten the shared ICE list.
+    const iceServers = this.iceServers.flatMap((server) =>
+      server.urls.map((url) => ({
+        urls: url,
+        ...(server.username ? { username: server.username } : {}),
+        ...(server.credential ? { credential: server.credential } : {}),
+      })),
+    );
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      iceServers,
       codecs: {
         video: [H264_CODEC],
         audio: [OPUS_CODEC],

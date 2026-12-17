@@ -33,6 +33,7 @@ import {
   APP_NAME,
   PROTOCOL_VERSION,
   DEFAULT_SIGNALING_PORT,
+  INVITE_PORT,
   sanitizeToken,
 } from './server/protocol.js';
 
@@ -500,7 +501,13 @@ function setupIpcHandlers(): void {
       protocolVersion: PROTOCOL_VERSION,
       platform: process.platform,
       appVersion: app.getVersion(),
+      iceServers: signalingServer?.getIceServers() ?? [],
     };
+  });
+
+  ipcMain.handle('get-ice-servers', (event) => {
+    ensureTrusted(event, null);
+    return signalingServer?.getIceServers() ?? [];
   });
 
   ipcMain.handle('get-app-info', (event) => {
@@ -626,9 +633,20 @@ function setupIpcHandlers(): void {
 
   ipcMain.handle('enable-usb-forwarding', async (event, deviceId: string) => {
     ensureTrusted(event, null);
-    const ok = (await usbService?.enableForwarding(deviceId, signalingPort, signalingPort)) ?? false;
-    logInfo(`[USB] Forwarding for ${deviceId}: ${ok ? 'ok' : 'failed'}`);
+    const result = await usbService?.enableForwarding(deviceId, signalingPort, {
+      invitePort: INVITE_PORT,
+    });
+    const ok = Boolean(result?.reverse);
+    logInfo(
+      `[USB] Forwarding for ${deviceId}: reverse=${result?.reverse ? 'ok' : 'failed'} forward=${result?.forward ? 'ok' : 'skipped'}`,
+    );
     return ok;
+  });
+
+  ipcMain.handle('disable-usb-forwarding', async (event, deviceId: string) => {
+    ensureTrusted(event, null);
+    await usbService?.disableForwarding(deviceId, signalingPort);
+    return true;
   });
 
   ipcMain.handle('launch-phone-app', async (event, deviceId: string) => {
@@ -896,6 +914,9 @@ app.on('activate', () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  // Best-effort: remove adb forward/reverse rules we created so a subsequent
+  // USB session (or another tool) does not inherit stale port mappings.
+  void usbService?.cleanup();
   signalingServer?.stop();
   discoveryService?.stop();
   mediaPipeline?.stop();
