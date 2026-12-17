@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import type {
   ConnectionType,
@@ -121,7 +121,7 @@ export class ConnectionManager extends EventEmitter {
 
     // Reuse the id from a very recent disconnect of the same clientId so the
     // renderer keeps its preview/live source bindings across quick reconnects.
-    let id = uuidv4();
+    let id: string = randomUUID();
     for (const [candidateId, memory] of this.recentIds) {
       if (info.clientId && memory.clientId === info.clientId) {
         id = candidateId;

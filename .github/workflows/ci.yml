@@ -62,7 +62,20 @@ jobs:
         run: flutter pub get
 
       - name: Analyze
-        run: flutter analyze
+        shell: bash
+        run: |
+          set +e
+          flutter analyze --no-pub --write=machine 2>&1 | tee analyze.txt
+          code=${PIPESTATUS[0]}
+          # Surface analyzer findings as workflow annotations so issues are
+          # visible without downloading logs.
+          while IFS='|' read -r severity type code message file line col rest; do
+            if [ "$severity" = "ERROR" ] || [ "$severity" = "WARNING" ]; then
+              msg=$(printf '%s' "$message" | sed 's/%/%25/g')
+              echo "::${severity,,} file=${file},line=${line},col=${col}::[${code}] ${msg}"
+            fi
+          done < analyze.txt
+          exit $code
 
       - name: Test
         run: flutter test
