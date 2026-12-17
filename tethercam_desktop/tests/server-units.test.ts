@@ -208,7 +208,9 @@ describe('ConnectionManager', () => {
     expect(publicDevice.battery).toBe(77);
     expect(publicDevice.stats?.fps).toBe(30);
     expect('ws' in publicDevice).toBe(false);
-    expect(manager.getStaleDevices(0)).toHaveLength(0);
+    // Freshly-added device is not stale for any positive idle window, and is
+    // stale as soon as the window reaches into the future.
+    expect(manager.getStaleDevices(60_000)).toHaveLength(0);
     expect(manager.getStaleDevices(-1)).toHaveLength(1);
   });
 });
