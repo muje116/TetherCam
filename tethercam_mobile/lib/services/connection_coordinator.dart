@@ -1,25 +1,32 @@
 import 'dart:async';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import 'dart:io';
+import 'bluetooth_discovery_service.dart';
 import 'invite_server.dart';
 import 'mobile_advertiser.dart';
 
-typedef DesktopInviteHandler = void Function(String rawEndpoint, String label);
+typedef DesktopInviteHandler = void Function(String rawEndpoint, String? token);
 
 /// Keeps invite HTTP + mDNS advertisement running while the app is open.
 class ConnectionCoordinator {
   final InviteServer _inviteServer = InviteServer();
   final MobileAdvertiser _advertiser = MobileAdvertiser();
+  final BluetoothDiscoveryService _bluetooth = BluetoothDiscoveryService();
   DesktopInviteHandler? onDesktopInvite;
+  Timer? _refreshTimer;
 
   Future<void> start() async {
-    _inviteServer.onInvite = (url) {
-      onDesktopInvite?.call(url, 'Desktop Invite');
+    _inviteServer.onInvite = (url, token) {
+      onDesktopInvite?.call(url, token);
     };
     await _inviteServer.start();
     await _refreshAdvertisement();
+    // Re-announce periodically so desktops joining later still find us.
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      _refreshAdvertisement();
+    });
   }
 
   Future<void> _refreshAdvertisement() async {
@@ -88,14 +95,15 @@ class ConnectionCoordinator {
   Future<String?> _resolveBluetoothAddress() async {
     if (!Platform.isAndroid) return null;
     try {
-      final local = await FlutterBluetoothSerial.instance.address;
-      return local;
+      return await _bluetooth.getLocalAddress();
     } catch (_) {
       return null;
     }
   }
 
   Future<void> stop() async {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
     await _advertiser.stop();
     await _inviteServer.stop();
   }

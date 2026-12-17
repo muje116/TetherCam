@@ -12,28 +12,42 @@ class DiscoveredDesktop {
 }
 
 class DiscoveryService {
-  final String _serviceType = '_TetherCam._tcp.local';
+  /// mDNS service type advertised by the desktop app.
+  /// Note the case: Bonsoir / Avahi service types are case-sensitive, and the
+  /// desktop (and iOS Bonjour) use `_TetherCam._tcp`.
+  static const String serviceType = '_TetherCam._tcp.local';
 
-  Stream<DiscoveredDesktop> findDesktops() async* {
+  /// Discovers TetherCam desktops on the local network via mDNS.
+  ///
+  /// Emits each desktop as soon as its PTR/SRV/A records resolve and then
+  /// keeps listening until the caller cancels the subscription.
+  Stream<DiscoveredDesktop> findDesktops({Duration? timeout}) async* {
     final MDnsClient client = MDnsClient();
+    final seen = <String>{};
     try {
       await client.start();
-
-      await for (final PtrResourceRecord ptr
-          in client.lookup<PtrResourceRecord>(
-            ResourceRecordQuery.serverPointer(_serviceType),
-          )) {
+      await for (final PtrResourceRecord ptr in client.lookup<PtrResourceRecord>(
+        ResourceRecordQuery.serverPointer(serviceType),
+        timeout: timeout ?? const Duration(seconds: 20),
+      )) {
+        final instanceName = ptr.domainName.split('.').first;
         await for (final SrvResourceRecord srv
             in client.lookup<SrvResourceRecord>(
               ResourceRecordQuery.service(ptr.domainName),
+              timeout: const Duration(seconds: 5),
             )) {
           await for (final IPAddressResourceRecord ip
               in client.lookup<IPAddressResourceRecord>(
                 ResourceRecordQuery.addressIPv4(srv.target),
+                timeout: const Duration(seconds: 5),
               )) {
+            final address = ip.address.address;
+            if (address.startsWith('169.254.')) continue;
+            final key = '$address:${srv.port}';
+            if (!seen.add(key)) continue;
             yield DiscoveredDesktop(
-              name: ptr.domainName.split('.').first,
-              ip: ip.address.address,
+              name: instanceName.replaceAll('-', ' '),
+              ip: address,
               port: srv.port,
             );
           }
@@ -42,12 +56,5 @@ class DiscoveryService {
     } finally {
       client.stop();
     }
-  }
-
-  /// Advertise this mobile device so the desktop can find it.
-  Future<void> advertise() async {
-    // Note: multicast_dns package is primarily for lookup.
-    // Full advertisement might require a different package like 'bonsoir'
-    // but for now, we focus on mobile finding desktop first as it's the more common flow.
   }
 }

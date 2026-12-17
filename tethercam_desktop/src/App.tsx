@@ -165,7 +165,7 @@ const ProjectorView: React.FC<{ deviceId: string }> = ({ deviceId }) => {
 
   return (
     <div className="projector-stage">
-      <StreamReceiver deviceId={deviceId} />
+      <StreamReceiver deviceId={deviceId} muted={false} />
       <div className="projector-overlay-container">
         <div className="projector-drag-handle" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}>
           ⋮⋮ TetherCam Projector
@@ -320,6 +320,8 @@ interface ProductionPanelProps {
   onFullscreen: (elementId: string) => void;
   onProjector: (deviceId: string) => void;
   onDisconnect: (deviceId: string) => void;
+  onRecordingSaved?: (filePath: string) => void;
+  onRecordingError?: (message: string) => void;
 }
 
 const EmptyCameraState: React.FC<{ variant: 'preview' | 'live'; compact?: boolean }> = ({ variant, compact = false }) => (
@@ -341,6 +343,8 @@ const ProductionPanel: React.FC<ProductionPanelProps> = ({
   onFullscreen,
   onProjector,
   onDisconnect,
+  onRecordingSaved,
+  onRecordingError,
 }) => {
   const isLivePanel = variant === 'live';
   const panelId = `${variant}-source-panel`;
@@ -373,6 +377,8 @@ const ProductionPanel: React.FC<ProductionPanelProps> = ({
               isRecording={isLivePanel && isRecording}
               muted
               onStatsUpdate={(nextStats) => onStatsUpdate(device.id, nextStats)}
+              onRecordingSaved={onRecordingSaved}
+              onRecordingError={onRecordingError}
             />
             <div className={`viewport-badge viewport-badge--${isLivePanel ? 'live' : 'preview'}`}>
               <span className="status-dot" /> {isLivePanel ? 'ON AIR' : 'NEXT'}
@@ -626,7 +632,7 @@ const MainView: React.FC = () => {
   const [discoveredPhones, setDiscoveredPhones] = useState<PendingPhone[]>([]);
   const [phoneIpInput, setPhoneIpInput] = useState('');
   const [inviteStatus, setInviteStatus] = useState<string>('');
-  const [usbDevices, setUsbDevices] = useState<{ id: string; model?: string; status?: string }[]>([]);
+  const [usbDevices, setUsbDevices] = useState<{ id: string; model?: string; status?: string; state?: string }[]>([]);
   const [connectedDevices, setConnectedDevices] = useState<DeviceInfo[]>([]);
   const [serverInfo, setServerInfo] = useState<{ port: number; addresses: string[] } | null>(null);
   const [allAddresses, setAllAddresses] = useState<string[]>([]);
@@ -643,6 +649,11 @@ const MainView: React.FC = () => {
   const [transitionDuration, setTransitionDuration] = useState('300');
   const [deviceFilter, setDeviceFilter] = useState<'all' | 'android' | 'ios'>('all');
   const [deviceView, setDeviceView] = useState<'grid' | 'list'>('grid');
+  const [pairingToken, setPairingToken] = useState<string>('');
+  const [tokenVisible, setTokenVisible] = useState<boolean>(false);
+  const [logPath, setLogPath] = useState<string | null>(null);
+  const [recordingSavedPath, setRecordingSavedPath] = useState<string | null>(null);
+  const [virtualCamStats, setVirtualCamStats] = useState<MediaPipelineStats | null>(null);
   const phoneIpRef = useRef<HTMLInputElement>(null);
 
   const previewDeviceId = selectedDeviceId && connectedDevices.some((device) => device.id === selectedDeviceId)
@@ -657,6 +668,47 @@ const MainView: React.FC = () => {
   const outputDevice = connectedDevices.find((device) => device.id === outputDeviceId);
   const selectedStats = previewDeviceId ? streamStats[previewDeviceId] : undefined;
   const liveStats = programDeviceId ? streamStats[programDeviceId] : undefined;
+
+  const refreshPairingInfo = useCallback(async () => {
+    try {
+      const info = await window.electronAPI.getServerInfo();
+      setServerInfo(info);
+      setPairingToken(info.pairingToken ?? '');
+      const url = await window.electronAPI.getConnectionUrl();
+      setConnectionUrl(url);
+      const qrTarget = info.pairingToken
+        ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(info.pairingToken)}`
+        : url;
+      const qrData = await QRCode.toDataURL(qrTarget);
+      setQrCodeUrl(qrData);
+    } catch (error) {
+      console.error('Failed to refresh pairing info', error);
+    }
+  }, []);
+
+  const rotatePairingToken = useCallback(async () => {
+    try {
+      const token = await window.electronAPI.rotatePairingToken();
+      setPairingToken(token);
+      setTokenVisible(true);
+      await refreshPairingInfo();
+      setControlStatus('Pairing token rotated — reconnect phones with the new QR');
+    } catch (error) {
+      setControlStatus(`Token rotation failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, [refreshPairingInfo]);
+
+  const toggleRecording = useCallback(async () => {
+    if (!outputDeviceId) return;
+    if (isRecording) {
+      setIsRecording(false);
+      setControlStatus('Finishing recording…');
+      return;
+    }
+    setIsRecording(true);
+    setRecordingSavedPath(null);
+    setControlStatus('Recording started');
+  }, [isRecording, outputDeviceId]);
 
   const toggleVirtualCam = useCallback(async () => {
     if (!outputDeviceId) return;
@@ -689,6 +741,20 @@ const MainView: React.FC = () => {
     return ok;
   }, []);
 
+  const disconnectDevice = useCallback(async (deviceId: string) => {
+    const device = connectedDevices.find((item) => item.id === deviceId);
+    await window.electronAPI.disconnectDevice(deviceId);
+    // A USB-connected phone had adb reverse/forward rules set up; tear them
+    // down so the next session or another tool does not inherit them.
+    if (device?.connectionType === 'usb') {
+      for (const dev of usbDevices) {
+        if (dev.status === 'device') {
+          await window.electronAPI.disableUsbForwarding(dev.id).catch(() => false);
+        }
+      }
+    }
+  }, [connectedDevices, usbDevices]);
+
   const scanUsbAndForward = useCallback(async () => {
     const devices = await window.electronAPI.getUsbDevices();
     setUsbDevices(devices);
@@ -696,16 +762,24 @@ const MainView: React.FC = () => {
       setUsbStatus('No USB phone detected');
       return;
     }
+    const unauthorized = devices.filter((dev) => dev.state === 'unauthorized' || dev.status === 'unauthorized');
+    const ready = devices.filter((dev) => dev.status === 'device');
+    if (ready.length === 0) {
+      setUsbStatus(
+        unauthorized.length > 0
+          ? 'Phone is connected but USB debugging is unauthorized — accept the prompt on the phone'
+          : `USB device found but not ready (${devices[0]?.state ?? devices[0]?.status ?? 'unknown'})`,
+      );
+      return;
+    }
     let forwarded = 0;
-    for (const dev of devices) {
-      if (dev.status && dev.status !== 'device') continue;
+    for (const dev of ready) {
       if (await window.electronAPI.enableUsbForwarding(dev.id)) {
         forwarded += 1;
       }
     }
-    setUsbStatus(`USB forwarded: ${forwarded}/${devices.length} — launching app...`);
-    for (const dev of devices) {
-      if (dev.status && dev.status !== 'device') continue;
+    setUsbStatus(`USB forwarded: ${forwarded}/${ready.length} — launching app...`);
+    for (const dev of ready) {
       await launchAppOnPhone(dev.id);
     }
   }, [launchAppOnPhone]);
@@ -784,6 +858,7 @@ const MainView: React.FC = () => {
     setControlStatus(requested ? 'Snapshot requested — check your Pictures folder' : 'Snapshot failed');
   }, [outputDeviceId]);
 
+
   useEffect(() => {
     if (!window.electronAPI) return;
     let cancelled = false;
@@ -799,6 +874,9 @@ const MainView: React.FC = () => {
       const info = await window.electronAPI.getServerInfo();
       if (cancelled) return;
       setServerInfo(info);
+      setPairingToken(info.pairingToken ?? '');
+      const appInfo = await window.electronAPI.getAppInfo();
+      if (!cancelled) setLogPath(appInfo.logPath);
       const addrs = await window.electronAPI.getAllAddresses();
       if (cancelled) return;
       setAllAddresses(addrs);
@@ -877,12 +955,24 @@ const MainView: React.FC = () => {
       setDiagnosticLogs((prev) => [...prev.slice(-29), line]);
     });
 
+    const removeVCStats = window.electronAPI.onVirtualCamStats((stats: MediaPipelineStats) => {
+      setVirtualCamStats(stats);
+    });
+    const removeVCStatus = window.electronAPI.onVirtualCamStatus((stats: MediaPipelineStats) => {
+      setVirtualCamStats(stats);
+      if (stats.status === 'error' && stats.error) {
+        setControlStatus(`Virtual camera error: ${stats.error}`);
+      }
+    });
+
     return () => {
       removeDiscovered();
       removeConnected();
       removeDisconnected();
       removeUpdated();
       removeDiag();
+      removeVCStats();
+      removeVCStatus();
     };
   }, []);
 
@@ -891,10 +981,7 @@ const MainView: React.FC = () => {
     setControlStatus(ok ? `${command} sent` : 'Device is no longer connected');
   }, []);
 
-  const disconnectDevice = useCallback(async (deviceId: string) => {
-    await window.electronAPI.disconnectDevice(deviceId);
-    setControlStatus('Device disconnected');
-  }, []);
+
 
   const requestFullscreen = useCallback((elementId: string) => {
     const element = document.getElementById(elementId);
@@ -1000,10 +1087,34 @@ const MainView: React.FC = () => {
               </div>
             </div>
 
+            <div className="pairing-token-row">
+              <div className="pairing-token-head">
+                <span className="field-label">PAIRING TOKEN</span>
+                <button
+                  type="button"
+                  className="token-toggle"
+                  onClick={() => setTokenVisible((visible) => !visible)}
+                >
+                  {tokenVisible ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <code className="pairing-token-value">
+                {tokenVisible ? (pairingToken || 'Not set') : (pairingToken ? '••••••••••••' : 'Not set')}
+              </code>
+              <button
+                type="button"
+                className="sidebar-action sidebar-action--outline"
+                onClick={() => void rotatePairingToken()}
+              >
+                <Icon name="refresh" size={15} /> Rotate token
+              </button>
+              <p className="sidebar-helper">Phones must include this token (scanned from the QR) to connect.</p>
+            </div>
+
             {allAddresses.length > 0 && (
               <div className="address-list">
                 <span className="field-label">AVAILABLE IPS</span>
-                {allAddresses.map((address) => <code key={address}>ws://{address}:4747</code>)}
+                {allAddresses.map((address) => <code key={address}>ws://{address}:{serverInfo?.port ?? 4747}</code>)}
               </div>
             )}
 
@@ -1109,9 +1220,20 @@ const MainView: React.FC = () => {
                 <button type="button" className="output-button" onClick={() => void handleSnapshot()}>
                   <Icon name="camera" size={15} /> Capture Snapshot
                 </button>
-                <button type="button" className={`output-button ${isRecording ? 'is-recording' : ''}`} onClick={() => setIsRecording((recording) => !recording)}>
+                <button type="button" className={`output-button ${isRecording ? 'is-recording' : ''}`} onClick={() => void toggleRecording()}>
                   <span className="record-dot" /> {isRecording ? 'Stop Recording' : 'Record Stream'}
                 </button>
+                {recordingSavedPath && (
+                  <button type="button" className="sidebar-helper recording-link" onClick={() => void window.electronAPI.showItemInFolder(recordingSavedPath)}>
+                    Saved: {recordingSavedPath.split(/[\\/]/).pop()}
+                  </button>
+                )}
+                {isVirtualCamActive && virtualCamStats && (
+                  <p className="status-message">
+                    Virtual cam: {virtualCamStats.status}
+                    {virtualCamStats.bytesPerSecond ? ` · ${(virtualCamStats.bytesPerSecond / 1000).toFixed(0)} kbps` : ''}
+                  </p>
+                )}
                 <div className="output-help">
                   <strong>Desktop output</strong>
                   <span>Use the borderless projector as a browser or window source in OBS.</span>
@@ -1132,6 +1254,11 @@ const MainView: React.FC = () => {
               </div>
               <span className="log-count">{diagnosticLogs.length}</span>
             </div>
+            {logPath && (
+              <button type="button" className="sidebar-action sidebar-action--outline" onClick={() => void window.electronAPI.showItemInFolder(logPath)}>
+                <Icon name="external" size={14} /> Open log folder
+              </button>
+            )}
             <div className="diagnostic-panel">
               {diagnosticLogs.length === 0 ? <p className="side-empty">No logs yet</p> : diagnosticLogs.map((line, index) => <p key={`${index}-${line}`} className="diag-line">{line}</p>)}
             </div>
@@ -1172,6 +1299,15 @@ const MainView: React.FC = () => {
               onFullscreen={requestFullscreen}
               onProjector={(deviceId) => void window.electronAPI.openProjector(deviceId)}
               onDisconnect={(deviceId) => void disconnectDevice(deviceId)}
+              onRecordingSaved={(filePath) => {
+                setRecordingSavedPath(filePath);
+                setIsRecording(false);
+                setControlStatus(`Recording saved: ${filePath}`);
+              }}
+              onRecordingError={(message) => {
+                setIsRecording(false);
+                setControlStatus(`Recording failed: ${message}`);
+              }}
             />
           </div>
 

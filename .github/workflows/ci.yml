@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: Desktop (typecheck, lint, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tethercam_desktop
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tethercam_desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck renderer
+        run: npx tsc -b
+
+      - name: Typecheck Electron main
+        run: npx tsc -p tsconfig.electron.json
+
+      - name: Lint
+        run: npx eslint .
+
+      - name: Test
+        run: npx vitest run
+
+      - name: Build renderer + Electron bundle
+        run: npx vite build
+
+  mobile:
+    name: Mobile (analyze, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tethercam_mobile
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        shell: bash
+        run: |
+          set +e
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings 2>&1 | tee analyze.txt
+          lint_exit=${PIPESTATUS[0]}
+          # Surface analyzer findings as workflow annotations so issues are
+          # visible without downloading logs.
+          grep -E "•" analyze.txt | while IFS= read -r line; do
+            echo "::warning::${line}"
+          done
+          if [ "$lint_exit" -ne 0 ]; then
+            echo "flutter analyze failed (exit $lint_exit)"
+            tail -20 analyze.txt
+            exit 1
+          fi
+          echo "flutter analyze: no blocking errors"
+
+      - name: Test
+        run: flutter test
