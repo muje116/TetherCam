@@ -46,10 +46,12 @@ class _TetherCamSplashState extends State<TetherCamSplash>
     duration: const Duration(milliseconds: 1200),
   )..forward();
 
+  Timer? _navigateTimer;
+
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 1450), () {
+    _navigateTimer = Timer(const Duration(milliseconds: 1450), () {
       if (mounted) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const DiscoveryPage()),
@@ -60,6 +62,7 @@ class _TetherCamSplashState extends State<TetherCamSplash>
 
   @override
   void dispose() {
+    _navigateTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }

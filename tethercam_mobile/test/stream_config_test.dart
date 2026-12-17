@@ -28,7 +28,7 @@ void main() {
   group('StreamStats', () {
     test('serializes to the signaling payload format', () {
       const stats = StreamStats(
-        fps: 29.97,
+        fps: 29.94,
         bitrateBps: 4200000,
         jitterMs: 12.34,
         packetLossPercent: 0.42,

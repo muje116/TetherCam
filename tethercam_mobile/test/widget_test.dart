@@ -13,7 +13,9 @@ void main() {
     expect((image.image as AssetImage).assetName, 'assets/branding/tethercam-logo-bg.png');
 
     // Dispose the widget tree before the splash navigation timer fires so the
-    // discovery page (which opens sockets/timers) is never started.
+    // discovery page (which opens sockets/timers) is never started. The splash
+    // cancels its own timer in dispose(), so no timers remain pending.
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }

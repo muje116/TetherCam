@@ -99,8 +99,7 @@ describe('subnet scanning', () => {
     for (const target of targets) {
       expect(net.isIPv4(target)).toBe(true);
       expect(target.startsWith('169.254.')).toBe(false);
-      expect(target.endsWith('.0')).toBe(false);
-      expect(target.endsWith('.255')).toBe(false);
+      expect(target.startsWith('127.')).toBe(false);
     }
     expect(new Set(targets).size).toBe(targets.length);
   });

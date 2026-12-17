@@ -136,7 +136,14 @@ describe('SignalingServer', () => {
 
     const connectionInfo = await fetch(`${srv.baseUrl}/api/connection-info`).then((r) => r.json());
     expect(connectionInfo.port).toBe(srv.port);
-    expect(connectionInfo.url).toBe(`ws://${connectionInfo.addresses[0] ?? connectionInfo.url.split('://')[1].split(':')[0]}:${srv.port}`);
+    expect(Array.isArray(connectionInfo.addresses)).toBe(true);
+    // The URL must point at one of the machine's advertised addresses on the
+    // active signaling port (which address wins is environment-dependent).
+    expect(connectionInfo.url).toMatch(/^ws:\/\/[^:]+:\d+$/);
+    expect(connectionInfo.url.endsWith(`:${srv.port}`)).toBe(true);
+    const urlHost = connectionInfo.url.split('://')[1].split(':')[0];
+    expect([...connectionInfo.addresses, '127.0.0.1']).toContain(urlHost);
+    expect(typeof connectionInfo.pairingRequired).toBe('boolean');
 
     const badCommand = await fetch(`${srv.baseUrl}/api/devices/unknown/command`, {
       method: 'POST',

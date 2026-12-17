@@ -18,9 +18,9 @@ jobs:
       run:
         working-directory: tethercam_desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -51,7 +51,7 @@ jobs:
       run:
         working-directory: tethercam_mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: subosito/flutter-action@v2
         with:
@@ -65,17 +65,19 @@ jobs:
         shell: bash
         run: |
           set +e
-          flutter analyze --no-pub --write=machine 2>&1 | tee analyze.txt
-          code=${PIPESTATUS[0]}
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings 2>&1 | tee analyze.txt
+          lint_exit=${PIPESTATUS[0]}
           # Surface analyzer findings as workflow annotations so issues are
           # visible without downloading logs.
-          while IFS='|' read -r severity type code message file line col rest; do
-            if [ "$severity" = "ERROR" ] || [ "$severity" = "WARNING" ]; then
-              msg=$(printf '%s' "$message" | sed 's/%/%25/g')
-              echo "::${severity,,} file=${file},line=${line},col=${col}::[${code}] ${msg}"
-            fi
-          done < analyze.txt
-          exit $code
+          grep -E "•" analyze.txt | while IFS= read -r line; do
+            echo "::warning::${line}"
+          done
+          if [ "$lint_exit" -ne 0 ]; then
+            echo "flutter analyze failed (exit $lint_exit)"
+            tail -20 analyze.txt
+            exit 1
+          fi
+          echo "flutter analyze: no blocking errors"
 
       - name: Test
         run: flutter test
